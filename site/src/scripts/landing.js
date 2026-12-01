@@ -2,32 +2,40 @@ import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { MotionPathPlugin } from "gsap/MotionPathPlugin";
 import "./texture.js";
-import { isDark, onTheme } from "./theme.js";
+import { isDark, onTheme, toggleTheme } from "./theme.js";
 import { bentoDemos } from "./bento-demos.js";
 
 // Hero tour: each file plays a real recording of Doko once, then cross-fades to the next file, in a loop. It plays only
 // while the stage is on screen and the browser tab is visible. The button pauses it (WCAG 2.2.2); with reduced motion
 // it starts paused on the posters. Choosing a file jumps there and the tour goes on from it. Arrow keys, Home and End move.
 const tabs = [...document.querySelectorAll('[role="tab"]')];
-const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const tablist = document.querySelector('.tabs'), stage = document.querySelector('.stage');
 const pill = tablist.querySelector('.pill'), toggle = stage.querySelector('[data-tour-toggle]');
 const panels = tabs.map(t => document.getElementById(t.getAttribute('aria-controls')));
 const videos = panels.map(p => p.querySelector('video'));
-let active = 0, paused = calm, inView = false, frame = 0, fadeOut = 0;
+const tourWindow = stage.querySelector('.window'), views = tourWindow.querySelector('.views');
+let active = 0, paused = reducedMotion.matches, inView = false, frame = 0, fadeOut = 0;
 const running = () => !paused && inView && !document.hidden;
+const preparePoster = video => { video.poster ||= video.dataset.poster; };
 
-// Only the first video loads metadata up front; the next one starts loading shortly before its turn.
-const warm = v => { if (v.preload !== 'auto') { v.preload = 'auto'; v.load(); } };
-
-const progress = () => {
+function progress() {
   const v = videos[active];
   pill.style.setProperty('--p', v.duration ? v.currentTime / v.duration : 0);
+}
 
-  if (v.duration - v.currentTime < 2.5) warm(videos[(active + 1) % videos.length]);
-};
+function tick() {
+  progress();
+  const v = videos[active], next = videos[(active + 1) % videos.length];
 
-const tick = () => { progress(); frame = requestAnimationFrame(tick); };
+  if (v.duration - v.currentTime < 2.5 && next.preload !== 'auto') {
+    preparePoster(next);
+    next.preload = 'auto';
+    next.load();
+  }
+
+  frame = requestAnimationFrame(tick);
+}
 
 function movePill(instant) {
   const t = tabs[active];
@@ -53,50 +61,85 @@ function sync() {
   v.play().catch(e => { if (e.name === 'NotAllowedError') { paused = true; sync(); } }); // autoplay blocked (e.g. power saving): wait for the play button
 }
 
-function show(i, focus) {
+function show(i) {
   const prev = active;
   active = i;
+  preparePoster(videos[i]);
   tabs.forEach((t, j) => { t.setAttribute('aria-selected', i === j); t.tabIndex = i === j ? 0 : -1; });
 
   if (prev !== i) {
     const next = panels[i], old = videos[prev];
+    // Keep an illustration visible if a newly selected poster needs longer than the cross-fade.
+    views.style.backgroundImage = `url("${old.poster || old.dataset.poster}")`;
+    next.inert = false;
+    panels[prev].inert = true;
     next.classList.add('on', 'enter');
     void next.offsetWidth; // commit the start state, then let it settle
     next.classList.remove('enter');
     panels[prev].classList.remove('on');
     old.pause(); // the outgoing view fades on its last frame
     clearTimeout(fadeOut);
-    fadeOut = setTimeout(() => { if (active !== prev) old.currentTime = 0; }, 700);
+    fadeOut = setTimeout(() => {
+      views.style.removeProperty('background-image');
+
+      if (active !== prev) old.currentTime = 0;
+    }, 700);
     videos[i].currentTime = 0;
   }
 
   movePill();
-
-  if (focus) tabs[i].focus();
   sync();
 }
+
+function pauseTour() {
+  paused = true;
+  sync();
+}
+
+stage.addEventListener('focusin', e => {
+  if (e.target.matches(':focus-visible')) pauseTour();
+});
 
 tabs.forEach((t, i) => {
   t.addEventListener('click', () => show(i));
   t.addEventListener('keydown', e => {
     const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    let next;
 
-    if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); show(e.key === 'Home' ? 0 : tabs.length - 1, true); }
+    if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabs.length - 1;
+    else if (step) next = (i + step + tabs.length) % tabs.length;
 
-    if (step) { e.preventDefault(); show((i + step + tabs.length) % tabs.length, true); }
+    if (next === undefined) return;
+    e.preventDefault();
+    pauseTour();
+    tabs[next].focus();
+    show(next);
   });
 });
 
-videos.forEach((v, i) => v.addEventListener('ended', () => { if (i === active) show((i + 1) % videos.length); }));
+videos.forEach((v, i) => v.addEventListener('ended', () => {
+  if (i === active && running()) show((i + 1) % videos.length);
+}));
 
 toggle.addEventListener('click', () => { paused = !paused; sync(); });
 
+reducedMotion.addEventListener('change', e => {
+  if (e.matches) pauseTour();
+});
+
 document.addEventListener('visibilitychange', sync);
 
-// Posters load once the stage is near; the tour runs while at least a third of it is visible.
-new IntersectionObserver(([e], io) => { if (e.isIntersecting) { videos.forEach(v => { v.poster ||= v.dataset.poster; }); io.disconnect(); } }, { rootMargin: '600px 0px' }).observe(stage);
+// Start with the PDF poster near the viewport. The other posters are loaded by selection or by the tour.
+new IntersectionObserver(([e], io) => {
+  if (!e.isIntersecting) return;
+  preparePoster(videos[0]);
 
-new IntersectionObserver(([e]) => { inView = e.isIntersecting; sync(); }, { threshold: .35 }).observe(stage.querySelector('.window'));
+  if (!paused && videos[0].preload === 'none') videos[0].preload = 'metadata';
+  io.disconnect();
+}, { rootMargin: '120px 0px' }).observe(tourWindow);
+
+new IntersectionObserver(([e]) => { inView = e.isIntersecting; sync(); }).observe(tourWindow);
 
 movePill(true);
 
@@ -143,14 +186,7 @@ syncTheme();
 
 onTheme(syncTheme);
 
-themeBtn.addEventListener('click', () => {
-  const next = isDark() ? 'light' : 'dark';
-  document.documentElement.dataset.theme = next;
-
-  try { localStorage.setItem('doko-theme', next); } catch {} // private mode: the choice lasts for this page only
-
-  dispatchEvent(new Event('themechange'));
-});
+themeBtn.addEventListener('click', toggleTheme);
 
 let sparkCtx;
 let sceneWidth = scene.clientWidth;
@@ -170,9 +206,8 @@ if (langMenu) {
   langMenu.addEventListener('keydown', e => { if (e.key === 'Escape' && langMenu.open) { langMenu.open = false; langMenu.querySelector('summary').focus(); } });
 }
 
-// Downloads: link each platform straight to its installer. Asset names change (Folio-* → Doko-*), so match by suffix.
-// Without JS or if GitHub's API fails, links keep pointing at the latest release page.
-const cards = [...document.querySelectorAll('[data-asset]')];
+// The release workflow checks these installer names. The API only supplies the optional version label.
+const cards = [...document.querySelectorAll('[data-os]')];
 const touch = navigator.maxTouchPoints > 1; // iPad reports itself as a Mac
 const platform = navigator.userAgentData?.platform || navigator.platform || '';
 const os = /mac/i.test(platform) ? (touch ? null : 'mac') : /win/i.test(platform) ? 'win' : null;
@@ -180,24 +215,24 @@ const get = document.getElementById('get');
 const mine = cards.find(a => a.dataset.os === os);
 
 // The localized label comes from data-mac / data-win on the button.
-if (mine) get.innerHTML = `<svg aria-hidden="true"><use href="#b-${os === 'mac' ? 'apple' : 'windows'}"/></svg>${get.dataset[os]}`;
+if (mine) {
+  get.innerHTML = `<svg aria-hidden="true"><use href="#b-${os === 'mac' ? 'apple' : 'windows'}"/></svg>${get.dataset[os]}`;
+  get.href = mine.href;
+}
 
-fetch('https://api.github.com/repos/roqusanalytics/doko/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
-  .then(r => r.ok ? r.json() : Promise.reject(new Error('GitHub API ' + r.status)))
-  .then(release => {
-    for (const a of cards) {
-      const file = release.assets.find(f => new RegExp(a.dataset.asset).test(f.name));
-
-      if (file) a.href = file.browser_download_url;
-    }
-
-    if (mine) get.href = mine.href;
-    const ver = document.querySelector('[data-version]');
-    const date = new Date(release.published_at).toLocaleDateString(document.documentElement.lang, { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
-    ver.textContent = `${ver.dataset.version} ${release.tag_name} · ${date}`;
-    ver.hidden = false;
-  })
-  .catch(err => console.warn('Direct download links unavailable, using the release page.', err));
+new IntersectionObserver(([e], io) => {
+  if (!e.isIntersecting) return;
+  io.disconnect();
+  fetch('https://api.github.com/repos/roqusanalytics/doko/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
+    .then(r => r.ok ? r.json() : Promise.reject(new Error('GitHub API ' + r.status)))
+    .then(release => {
+      const ver = document.querySelector('[data-version]');
+      const date = new Date(release.published_at).toLocaleDateString(document.documentElement.lang, { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+      ver.textContent = `${ver.dataset.version} ${release.tag_name} · ${date}`;
+      ver.hidden = false;
+    })
+    .catch(err => console.warn('Release version unavailable.', err));
+}, { rootMargin: '250px 0px' }).observe(document.getElementById('download'));
 
 // Phones and tablets cannot install Doko: say so in the download section and offer to copy the link.
 if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (touch && /mac/i.test(platform))) {
@@ -267,7 +302,18 @@ addEventListener("scroll", () => head.classList.toggle("scrolled", scrollY > 8),
       .to(hubEl, { scale: .8, ease: 'none' }, 0);
     gsap.from(hubEl, { scale: .4, opacity: 0, duration: 1.2, ease: 'expo.out', delay: .5 });
     gsap.from(fmts.map(f => f.firstElementChild), { x: i => delta(fmts[i])[0], y: i => delta(fmts[i])[1], scale: .2, opacity: 0, duration: 1.5, stagger: .05, ease: 'expo.out', delay: .65 });
-    gsap.fromTo(scene.querySelector('.halo'), { scale: 1, opacity: .7 }, { scale: 1.9, opacity: 0, duration: 2.4, ease: 'expo.out', repeat: -1, delay: 2 });
+    const halo = gsap.fromTo(scene.querySelector('.halo'), { scale: 1, opacity: .7 }, { scale: 1.9, opacity: 0, duration: 2.4, ease: 'expo.out', repeat: -1, delay: 2, paused: true });
+    let sceneVisible = false;
+
+    const syncHeroLoops = () => {
+      const visible = sceneVisible && !document.hidden;
+      scene.toggleAttribute('data-loops-running', visible);
+      halo.paused(!visible);
+    };
+
+    const sceneObserver = new IntersectionObserver(([e]) => { sceneVisible = e.isIntersecting; syncHeroLoops(); });
+    sceneObserver.observe(scene);
+    document.addEventListener('visibilitychange', syncHeroLoops);
 
     // Everything below runs in clockwise order around the hub, so the scene reads as one sweep, not noise.
     const angle = i => { const [tx, ty] = centre(fmts[i]), [hx, hy] = centre(hubEl);
@@ -388,7 +434,15 @@ addEventListener("scroll", () => head.classList.toggle("scrolled", scrollY > 8),
     ScrollTrigger.addEventListener('refreshInit', relock);
 
     // matchMedia reverts styles, not classes: restore the resting state.
-    return () => { ScrollTrigger.removeEventListener('refreshInit', relock); window.removeEventListener('wires', rerun); sparkCtx?.revert(); stopDemos(); };
+    return () => {
+      sceneObserver.disconnect();
+      document.removeEventListener('visibilitychange', syncHeroLoops);
+      scene.removeAttribute('data-loops-running');
+      ScrollTrigger.removeEventListener('refreshInit', relock);
+      window.removeEventListener('wires', rerun);
+      sparkCtx?.revert();
+      stopDemos();
+    };
   });
 
 }

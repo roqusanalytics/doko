@@ -13,14 +13,21 @@ for (const { file, lang, url } of pages) {
   const html = readFileSync(new URL(`../dist/${file}`, import.meta.url), 'utf8');
   const at = msg => `${file}: ${msg}`;
   // Hero tour: five real recordings with posters, all in the page language; the other language's assets never appear.
-  const other = lang === 'en' ? 'lt' : 'en';
-  assert.ok(!html.includes(`/tour/${other}/`), at(`no /tour/${other}/ assets on the ${lang} page`));
   assert.ok(!/\/mockups\//.test(html), at('old screenshot gallery is not referenced'));
-  const tour = [...new Set(html.match(/\/tour\/[a-z]{2}\/[\w-]+\.(?:mp4|jpg)/g))].sort();
-  assert.deepEqual(tour, ['pdf', 'canvas', 'photos', 'markdown', 'excel'].flatMap(kind =>
-    ['mp4', 'jpg'].map(ext => `/tour/${lang}/${kind}.${ext}`)).sort(), at('tour has all five videos and posters in the page language'));
+  const tour = [...html.matchAll(/data-poster="([^"]+)"[^>]*>\s*<source src="([^"]+)" type="video\/mp4"/g)];
+  const formats = ['pdf', 'canvas', 'photos', 'markdown', 'excel'];
+  assert.equal(tour.length, formats.length, at('all five videos have a poster'));
 
-  for (const asset of tour) assert.ok(existsSync(new URL(`../dist${asset}`, import.meta.url)), at(`tour asset exists: ${asset}`));
+  for (const [i, [, poster, video]] of tour.entries()) {
+    for (const [ext, asset] of [['jpg', poster], ['mp4', video]]) {
+      const source = `${formats[i]}.${ext}`;
+      assert.match(asset, new RegExp(`^/_astro/${formats[i]}\\.[\\w-]+\\.${ext}$`), at(`versioned tour asset: ${asset}`));
+      const built = readFileSync(new URL(`../dist${asset}`, import.meta.url));
+      const original = readFileSync(new URL(`../public/tour/${lang}/${source}`, import.meta.url));
+      assert.ok(built.equals(original), at(`tour uses the original recording or poster: ${lang}/${source}`));
+    }
+  }
+
   assert.match(html, new RegExp(`<html lang="${lang}"`), at(`html lang=${lang}`));
   assert.ok(html.includes(`<link rel="canonical" href="${url}">`), at(`canonical ${url}`));
 

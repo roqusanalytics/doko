@@ -1,5 +1,7 @@
 ---
 // The whole landing page; all visible copy comes from src/i18n/<lang>.ts.
+import { getImage } from "astro:assets";
+import type { ImageMetadata } from "astro";
 import "../styles/landing.css";
 import { logos, markdownMark } from "../data/logos";
 import { software } from "../data/software";
@@ -24,6 +26,22 @@ const formats = [
   { id: "csv", label: "CSV", color: "#2E7D4F" },
   { id: "txt", label: "TXT", color: "#8A8580" },
 ];
+
+const photos = import.meta.glob<ImageMetadata>("../../public/photos/*.jpg", { eager: true, import: "default" });
+const photo = (name: string) => photos[`../../public/photos/${name}.jpg`];
+
+const tiles = await Promise.all(formats.map(async (format) => {
+  if (!format.photo) return { ...format, background: "" };
+  const src = photo(format.photo);
+
+  const [jpeg, webp, retina] = await Promise.all([
+    getImage({ src, width: 64, height: 64, fit: "cover", format: "jpg", quality: 90 }),
+    getImage({ src, width: 64, height: 64, fit: "cover", format: "webp", quality: 90 }),
+    getImage({ src, width: 128, height: 128, fit: "cover", format: "webp", quality: 90 }),
+  ]);
+
+  return { ...format, background: `--photo:url("${jpeg.src}");--photo-set:image-set(url("${webp.src}") type("image/webp") 1x,url("${retina.src}") type("image/webp") 2x,url("${jpeg.src}") type("image/jpeg") 1x)` };
+}));
 
 // Out-of-focus tiles drifting around the statement (size, blur and scroll speed vary for depth).
 const drift = [
@@ -52,7 +70,9 @@ const t = Astro.props.lang === "lt" ? lt : en;
 const { faq } = t;
 
 // Hero tour: real recordings of the app, in the page language (selected at build time, checked by check-seo.mjs).
-const tourPrefix = `/tour/${Astro.props.lang === "lt" ? "lt" : "en"}`;
+const tourFiles = import.meta.glob<string>("../../public/tour/*/*.{jpg,mp4}", { eager: true, import: "default", query: "?url&no-inline" });
+const tourFile = (name: string) => tourFiles[`../../public/tour/${t.lang}/${name}`];
+const downloadLatest = "https://github.com/roqusanalytics/doko/releases/latest";
 
 const tour = [
   { id: "pdf", file: "pdf", icon: "pdf", label: "PDF" },
@@ -97,9 +117,16 @@ const faqLd = {
 <meta property="og:image:alt" content={t.meta.ogImageAlt}>
 <meta name="twitter:card" content="summary_large_image">
 <meta name="color-scheme" content="light dark">
-<script is:inline>try { const t = localStorage.getItem("doko-theme");
+<script is:inline>
+  try {
+    const theme = localStorage.getItem("doko-theme");
 
- if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}</script>
+    if (theme === "light" || theme === "dark") {
+      document.documentElement.dataset.theme = theme;
+      document.querySelector('meta[name="color-scheme"]').content = theme;
+    }
+  } catch {}
+</script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script is:inline type="application/ld+json" set:html={JSON.stringify(softwareLd)} />
@@ -126,7 +153,7 @@ const faqLd = {
 
 <header class="masthead">
   <div class="wrap top">
-    <a class="logo" href="./" aria-label={t.nav.home}><svg viewBox="0 0 1045 311" aria-hidden="true"><use href="#logo"/></svg></a>
+    <a class="logo" href={t === lt ? "/lt/" : "/"} aria-label={t.nav.home}><svg viewBox="0 0 1045 311" aria-hidden="true"><use href="#logo"/></svg></a>
     <nav>
       <a class="link" href="#features">{t.nav.features}</a>
       <a class="link" href="#compare">{t.nav.compare}</a>
@@ -168,14 +195,11 @@ const faqLd = {
     <div class="converge" role="img" aria-label={t.hero.formats}>
       <canvas class="tone" data-halftone data-focus=".hubx" data-reach=".24" data-step="10" aria-hidden="true"></canvas>
       <svg class="wires" aria-hidden="true"></svg>
-      {formats.map((f) => (
+      {tiles.map((f) => (
         <div class={`fmt f-${f.id}`} style={`--c:${f.color}`} aria-hidden="true">
-          <div class={`fmt-in${f.photo ? " is-photo" : ""}`}>
+          <div class={`fmt-in${f.photo ? " is-photo" : ""}`} style={f.background || undefined}>
             {f.photo ? (
-              <>
-                <img src={`/photos/${f.photo}.jpg`} alt="" width="64" height="64" loading="eager" />
-                <span class="badge">{f.label}</span>
-              </>
+              <span class="badge">{f.label}</span>
             ) : f.id === "md" ? (
               <Fragment set:html={markdownMark} />
             ) : f.id === "url" ? (
@@ -193,11 +217,11 @@ const faqLd = {
       <div class="window">
         <div class="views">
           {tour.map((v, i) => (
-            <div class={`view${i ? "" : " on"}`} role="tabpanel" tabindex="0" id={`p-${v.id}`} aria-labelledby={`t-${v.id}`}>
-              <video muted playsinline preload={i ? "none" : "metadata"} width="1600" height="1044" aria-label={t.hero.shots[v.id]}
-                poster={i ? undefined : `${tourPrefix}/${v.file}.jpg`} data-poster={`${tourPrefix}/${v.file}.jpg`}>
-                <source src={`${tourPrefix}/${v.file}.mp4`} type="video/mp4" />
+            <div class={`view${i ? "" : " on"}`} role="tabpanel" tabindex="0" inert={i !== 0} id={`p-${v.id}`} aria-labelledby={`t-${v.id}`}>
+              <video muted playsinline preload="none" width="1600" height="1044" aria-label={t.hero.shots[v.id]} data-poster={tourFile(`${v.file}.jpg`)}>
+                <source src={tourFile(`${v.file}.mp4`)} type="video/mp4" />
               </video>
+              {!i && <noscript><img class="tour-still" src={tourFile(`${v.file}.jpg`)} alt={t.hero.shots[v.id]} width="1600" height="1044" /></noscript>}
             </div>
           ))}
         </div>
@@ -368,8 +392,8 @@ const faqLd = {
               <div class="app">
                 <div class="app-bar"><em>Coastal Photos</em><span class="ph-crop-tab">Crop</span><span>Rotate</span><span>Adjust</span><span class="ph-apply">Apply</span></div>
                 <div class="app-body ph-body">
-                  <div class="ph-main"><div class="ph-pic"><img src="/photos/coast-cliffs.jpg" alt="" loading="lazy" /><img src="/photos/lighthouse.jpg" alt="" loading="lazy" class="ph-next" /><i class="ph-frame"><i></i><i></i></i></div></div>
-                  <div class="ph-strip">{["coast-cliffs", "lighthouse", "kittiwakes", "sea-thrift"].map((p, i) => <img src={`/photos/${p}.jpg`} alt="" loading="lazy" class={i ? "" : "on"} />)}</div>
+                  <div class="ph-main"><div class="ph-pic"><img src={photo("coast-cliffs").src} alt="" loading="lazy" /><img src={photo("lighthouse").src} alt="" loading="lazy" class="ph-next" /><i class="ph-frame"><i></i><i></i></i></div></div>
+                  <div class="ph-strip">{["coast-cliffs", "lighthouse", "kittiwakes", "sea-thrift"].map((p, i) => <img src={photo(p).src} alt="" loading="lazy" class={i ? "" : "on"} />)}</div>
                 </div>
               </div>
               <span class="ptr"><svg viewBox="0 0 24 24"><path d="M4 2l16 9-7 2-3 7z" /></svg><b>{t.bento.you}</b></span>
@@ -402,7 +426,7 @@ const faqLd = {
       {drift.map((t) => (
         <div class="dt" data-speed={t.v} style={`left:${t.x};top:${t.y};--s:${t.s};--b:${t.b}px;--c:${tileColor[t.id]}`}>
           <div class={`fmt-in${t.photo ? " is-photo" : ""}`}>
-            {t.photo ? <><img src={`/photos/${t.photo}.jpg`} alt="" width="64" height="64" loading="lazy" /><span class="badge">{t.id.toUpperCase()}</span></>
+            {t.photo ? <><img src={photo(t.photo).src} alt="" width="64" height="64" loading="lazy" /><span class="badge">{t.id.toUpperCase()}</span></>
               : t.id === "md" ? <Fragment set:html={markdownMark} /> : <><svg class="brand"><use href={tileBrand[t.id]} /></svg><span class="doc">{t.id.toUpperCase()}</span></>}
           </div>
         </div>
@@ -411,7 +435,7 @@ const faqLd = {
     <p class="kinetic wrap">
       {statement.map((w) =>
         typeof w === "string" ? <><span class="kw">{w}</span>{" "}</>
-        : "photo" in w ? <><span class="ki ki-photo" aria-hidden="true"><img src={`/photos/${w.photo}.jpg`} alt="" loading="lazy" /></span>{" "}</>
+        : "photo" in w ? <><span class="ki ki-photo" aria-hidden="true"><img src={photo(w.photo).src} alt="" loading="lazy" /></span>{" "}</>
         : <><span class={`ki ki-${w.icon}`} aria-hidden="true">{w.icon === "md" ? <Fragment set:html={markdownMark} /> : <svg><use href="#b-acrobat" /></svg>}</span>{" "}</>
       )}
     </p>
@@ -483,25 +507,25 @@ const faqLd = {
       <button class="btn ghost" type="button" aria-live="polite" data-copy={t.download.phone[2]}>{t.download.phone[1]}</button>
     </div>
     <ul class="platforms" data-reveal>
-      <li><a data-os="mac" data-asset="-mac\.dmg$" href="https://github.com/roqusanalytics/doko/releases/latest"><svg class="os" style="--bc:var(--ink)"><use href="#b-apple" /></svg><span class="get">{t.download.mac[0]}</span><strong>macOS</strong><span>{t.download.mac[1]}</span></a></li>
-      <li><a data-os="win" data-asset="-Setup\.exe$" href="https://github.com/roqusanalytics/doko/releases/latest"><svg class="os" style={`--bc:${logos.windows.color}`}><use href="#b-windows" /></svg><span class="get">{t.download.win[0]}</span><strong>Windows</strong><span>{t.download.win[1]}</span></a></li>
-      <li><a data-os="linux" data-asset="-amd64\.deb$" href="https://github.com/roqusanalytics/doko/releases/latest"><svg class="os" style="--bc:var(--ink)"><use href="#b-linux" /></svg><span class="get">{t.download.linux[0]}</span><strong>Linux</strong><span>{t.download.linux[1]}</span></a></li>
+      <li><a data-os="mac" href={`${downloadLatest}/download/Doko-mac.dmg`}><svg class="os" style="--bc:var(--ink)"><use href="#b-apple" /></svg><span class="get">{t.download.mac[0]}</span><strong>macOS</strong><span>{t.download.mac[1]}</span></a></li>
+      <li><a data-os="win" href={`${downloadLatest}/download/Doko-Setup.exe`}><svg class="os" style={`--bc:${logos.windows.color}`}><use href="#b-windows" /></svg><span class="get">{t.download.win[0]}</span><strong>Windows</strong><span>{t.download.win[1]}</span></a></li>
+      <li><a data-os="linux" href={`${downloadLatest}/download/Doko-linux-amd64.deb`}><svg class="os" style="--bc:var(--ink)"><use href="#b-linux" /></svg><span class="get">{t.download.linux[0]}</span><strong>Linux</strong><span>{t.download.linux[1]}</span></a></li>
     </ul>
-    <p class="also">{t.download.also[0]} <a data-asset="\.AppImage$" href="https://github.com/roqusanalytics/doko/releases/latest">{t.download.also[1]}</a> · <a data-asset="-Portable\.exe$" href="https://github.com/roqusanalytics/doko/releases/latest">{t.download.also[2]}</a> · <a href="https://github.com/roqusanalytics/doko/releases/latest">{t.download.also[3]}</a></p>
+    <p class="also">{t.download.also[0]} <a href={`${downloadLatest}/download/Doko-linux-x86_64.AppImage`}>{t.download.also[1]}</a> · <a href={`${downloadLatest}/download/Doko-Portable.exe`}>{t.download.also[2]}</a> · <a href={downloadLatest}>{t.download.also[3]}</a></p>
     <p class="ver" data-version={t.download.version} hidden></p>
     <p class="first-run" set:html={t.download.firstRun} />
   </section>
 
   <!-- Closing picture: a photo reduced to one-bit pixels -->
   <div class="outro" aria-hidden="true">
-    <canvas data-dither="/photos/coast-sunset.jpg" data-cell="3" data-fade="1.1" data-focus-y=".62"></canvas>
+    <canvas data-dither={photo("coast-sunset").src} data-cell="3" data-fade="1.1" data-focus-y=".62"></canvas>
     <p class="wrap"><span>░▒▓ doko.lt</span><span>PDF · MD · TXT · CSV · XLSX · DOCX · EXCALIDRAW · HTML · SVG · JPG · PNG · WEBP · GIF · AVIF</span></p>
   </div>
 </main>
 
 <footer class="wrap">
   <div class="foot-id">
-    <a class="logo" href="./" aria-label={t.nav.home}><svg viewBox="0 0 1045 311" aria-hidden="true"><use href="#logo"/></svg></a>
+    <a class="logo" href={t === lt ? "/lt/" : "/"} aria-label={t.nav.home}><svg viewBox="0 0 1045 311" aria-hidden="true"><use href="#logo"/></svg></a>
     <p>{t.footer.about}</p>
     <p class="tm">{t.footer.trademarks}</p>
   </div>
