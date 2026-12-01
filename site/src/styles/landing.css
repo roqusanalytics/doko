@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light dark;
   --paper: #F7F5F3;
   --ink: #1A1A1A;
   --mint: #C5E1CB;
@@ -143,6 +144,10 @@ h1 b { font-weight: 750; }
 .f-md .fmt-in > svg { width: 40px; }
 .fmt-in.is-photo { background: #2F4237; }
 .fmt-in img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.converge .fmt-in.is-photo { background-image: var(--photo); background-position: center; background-size: cover; }
+@supports (background-image: image-set(url("") type("image/webp") 1x)) {
+  .converge .fmt-in.is-photo { background-image: var(--photo-set); }
+}
 .badge { position: absolute; left: 5px; bottom: 5px; padding: 2px 5px; border-radius: 6px; background: rgb(254 253 251 / .92); color: #1A1A1A; font: 800 .56rem/1.25 var(--font); letter-spacing: .02em; }
 .f-pdf { left: 15%; top: 24%; } .f-docx { left: 5%; top: 60%; } .f-url { left: 25%; top: 86%; } .f-avif { left: 33%; top: 8%; }
 .f-canvas { left: 27%; top: 50%; } .f-md { left: 85%; top: 22%; } .f-webp { left: 67%; top: 8%; } .f-jpg { left: 95%; top: 58%; } .f-png { left: 75%; top: 86%; } .f-gif { left: 92%; top: 98%; } .f-csv { left: 40%; top: 104%; } .f-txt { left: 60%; top: 104%; }
@@ -167,7 +172,7 @@ h1 b { font-weight: 750; }
 .tab[aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
 .tab svg { width: 16px; height: 16px; flex: none; }
 /* Full native window capture (2668 × 1740) at its own aspect, so nothing shifts or crops */
-.views { position: relative; aspect-ratio: 2668 / 1740; background: var(--canvas); }
+.views { position: relative; aspect-ratio: 2668 / 1740; background: var(--canvas) left top / cover no-repeat; }
 /* Handoff: the old view softens and recedes while the new one settles in from slightly larger and blurred */
 .view {
   position: absolute; inset: 0; overflow: hidden;
@@ -176,7 +181,8 @@ h1 b { font-weight: 750; }
 }
 .view.on { z-index: 1; opacity: 1; visibility: visible; transform: none; filter: none; transition-delay: 0s; }
 .view.on.enter { transform: scale(1.02); filter: blur(10px); opacity: 0; transition: none; }
-.view video { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top left; background: var(--canvas); }
+.view video, .view .tour-still { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
+.view .tour-still { position: absolute; inset: 0; }
 
 /* Sections */
 .sec { padding-block: clamp(96px, 14vw, 180px) 0; }
@@ -444,7 +450,8 @@ footer nav { display: flex; gap: 4px; flex-wrap: wrap; }
 .tour-toggle[data-paused] .i-pause, .tour-toggle:not([data-paused]) .i-play { display: none; }
 
 /* Hero tiles drift slowly on their own; translate/rotate compose with GSAP transforms, so the entrance is untouched */
-.converge .fmt-in { animation: drift-tile 7s ease-in-out infinite alternate; }
+.converge .fmt-in { animation: drift-tile 7s ease-in-out infinite alternate paused; }
+.converge[data-loops-running] .fmt-in { animation-play-state: running; }
 .converge .fmt:nth-child(3n) .fmt-in { animation-duration: 8.5s; animation-delay: -3s; }
 .converge .fmt:nth-child(3n+1) .fmt-in { animation-duration: 6s; animation-delay: -1.5s; }
 @keyframes drift-tile { from { translate: 0 -4px; rotate: -1.2deg; } to { translate: 0 4px; rotate: 1.2deg; } }
