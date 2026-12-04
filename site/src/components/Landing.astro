@@ -516,9 +516,19 @@ const faqLd = {
     <p class="first-run" set:html={t.download.firstRun} />
   </section>
 
-  <!-- Closing picture: a photo reduced to one-bit pixels -->
   <div class="outro" aria-hidden="true">
-    <canvas data-dither={photo("coast-sunset").src} data-cell="3" data-fade="1.1" data-focus-y=".62"></canvas>
+    <div class="outro-art">
+      <div class="outro-sheet outro-pdf">
+        <svg viewBox="0 0 24 24" width="24" height="24"><use href="#i-pdf" /></svg>
+        <i></i><i></i><i></i><i></i>
+      </div>
+      <div class="outro-sheet outro-canvas">
+        <svg viewBox="0 0 24 24" width="24" height="24"><use href="#i-canvas" /></svg>
+      </div>
+      <div class="outro-mark">
+        <svg viewBox="0 0 337 311" width="72" height="66"><use href="#mark" /></svg>
+      </div>
+    </div>
     <p class="wrap"><span>░▒▓ doko.lt</span><span>PDF · MD · TXT · CSV · XLSX · DOCX · EXCALIDRAW · HTML · SVG · JPG · PNG · WEBP · GIF · AVIF</span></p>
   </div>
 </main>

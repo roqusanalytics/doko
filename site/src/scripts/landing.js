@@ -402,7 +402,7 @@ addEventListener("scroll", () => head.classList.toggle("scrolled", scrollY > 8),
       { x: 0, y: 0, rotation: 0, scale: 1, ease: 'power3.out', stagger: .12, invalidateOnRefresh: true,
         scrollTrigger: { trigger: deck, start: 'top 92%', end: 'top 38%', scrub: .9 } });
     // The closing picture rises out of the page edge as it scrolls in.
-    gsap.fromTo('.outro canvas', { clipPath: 'inset(100% 0% 0% 0%)' }, { clipPath: 'inset(0% 0% 0% 0%)', ease: 'none', scrollTrigger: { trigger: '.outro', start: 'clamp(top 95%)', end: 'clamp(top 40%)', scrub: .6 } });
+    gsap.fromTo('.outro-art', { clipPath: 'inset(100% 0% 0% 0%)' }, { clipPath: 'inset(0% 0% 0% 0%)', ease: 'none', scrollTrigger: { trigger: '.outro', start: 'clamp(top 95%)', end: 'clamp(top 40%)', scrub: .6 } });
     enter('.outro p span', '.outro p', { y: 10, stagger: .12, scrollTrigger: { trigger: '.outro p', start: 'top 98%', once: true } });
 
     // 3. Bento cards enter together, then each one plays its own loop while visible.

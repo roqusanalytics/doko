@@ -388,14 +388,49 @@ footer nav { display: flex; gap: 4px; flex-wrap: wrap; }
   .dt, .converge .fmt-in { animation: none !important; } /* infinite bobbing would flicker at 1ms */
 }
 
-/* Monochrome textures (src/scripts/texture.js): halftone fields, dithered photos, mono indexes */
+/* Monochrome textures (src/scripts/texture.js): halftone fields and mono indexes */
 .tone { position: absolute; pointer-events: none; color: var(--ink); }
 .converge .tone { inset: -14% 0; width: 100%; height: 128%; opacity: .45; } /* texture, not a dark blot under the icon */
 .c-wide { position: relative; overflow: hidden; }
 .c-wide .tone { inset: 0; z-index: 0; width: 100%; height: 100%; color: #305D40; opacity: .35; }
 .idx { display: inline-block; margin-bottom: 22px; padding: 6px 10px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--stone); font: 500 .72rem/1 var(--mono); letter-spacing: .1em; color: var(--graphite); white-space: pre; }
-.outro { margin-top: clamp(72px, 10vw, 140px); border-bottom: 1px solid var(--stone); }
-.outro canvas { display: block; width: 100%; height: clamp(240px, 38vw, 560px); color: var(--ink); }
+.outro { margin-top: clamp(48px, 7vw, 100px); border-bottom: 1px solid var(--stone); }
+.outro-art {
+  position: relative; display: grid; place-items: center; overflow: hidden;
+  min-height: clamp(220px, 28vw, 380px);
+  background: radial-gradient(ellipse at center, var(--glow), transparent 68%);
+}
+.outro-art::before {
+  content: ""; position: absolute; inset: 0;
+  background: radial-gradient(circle, color-mix(in oklab, var(--ink) 24%, transparent) 1px, transparent 1.5px) center / 10px 10px;
+  mask-image: radial-gradient(ellipse at center, black, transparent 70%);
+  pointer-events: none;
+}
+.outro-sheet, .outro-mark { grid-area: 1 / 1; position: relative; box-shadow: var(--shadow); }
+.outro-sheet {
+  width: clamp(100px, 13vw, 174px); aspect-ratio: 4 / 5; border: 1px solid var(--stone);
+  border-radius: var(--radius); background-color: var(--surface);
+}
+.outro-pdf {
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
+  gap: clamp(5px, .7vw, 9px); padding: clamp(12px, 1.6vw, 22px);
+  transform: translateX(-57%) rotate(-12deg);
+}
+.outro-pdf svg { margin-bottom: 5%; color: var(--graphite); }
+.outro-pdf i { width: 100%; height: 4px; border-radius: 2px; background: color-mix(in oklab, var(--ink) 18%, var(--surface)); }
+.outro-pdf i:nth-of-type(2) { width: 72%; background: var(--forest); }
+.outro-pdf i:last-child { width: 55%; }
+.outro-canvas {
+  display: grid; place-items: center; transform: translateX(57%) rotate(12deg);
+  background-image: radial-gradient(circle, var(--stone) 1px, transparent 1.5px);
+  background-size: 8px 8px;
+}
+.outro-canvas svg { width: 54%; height: auto; margin-left: 16%; color: var(--forest); }
+.outro-mark {
+  display: grid; place-items: center; width: clamp(72px, 9vw, 124px); aspect-ratio: 1;
+  border-radius: 26%; background: var(--mint); color: var(--night);
+}
+.outro-mark svg { width: 58%; height: auto; }
 .outro p { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; margin-block: 0; padding-block: 14px; font: 500 .72rem/1.4 var(--mono); letter-spacing: .08em; color: var(--graphite); }
 /* Heading words: the outer span masks, the inner one rises (see landing.js) */
 .head h2 .w { display: inline-block; overflow: hidden; vertical-align: bottom; padding: .08em .04em .14em; margin: -.08em -.04em -.14em; }

@@ -1,9 +1,7 @@
-// Monochrome textures drawn in the element's current text colour: halftone dot fields,
-// 1-bit dithered photos and the ASCII scramble on section indexes.
-import { isDark, onTheme } from "./theme.js";
+// Halftone dot fields and the ASCII scramble on section indexes.
+import { onTheme } from "./theme.js";
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
 function fit(canvas) {
   const dpr = Math.min(devicePixelRatio || 1, 2), w = canvas.clientWidth, h = canvas.clientHeight;
@@ -12,32 +10,6 @@ function fit(canvas) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
   return [ctx, w, h];
-}
-
-// Ordered (Bayer 4×4) dither of `img`, cropped like object-fit: cover. Dark mode lights the bright pixels instead.
-// `fade` thins the pixels out towards the top, so the picture dissolves into the page.
-function dither(canvas, img, cell = 3, fade = 0, focusY = .5) {
-  const [ctx, w, h] = fit(canvas);
-
-  if (!w || !img.naturalWidth) return;
-  const cols = Math.ceil(w / cell), rows = Math.ceil(h / cell);
-  const off = document.createElement('canvas');
-  off.width = cols; off.height = rows;
-  const o = off.getContext('2d', { willReadFrequently: true });
-  const s = Math.max(cols / img.naturalWidth, rows / img.naturalHeight), dw = img.naturalWidth * s, dh = img.naturalHeight * s;
-  o.drawImage(img, (cols - dw) / 2, (rows - dh) * focusY, dw, dh);
-  const d = o.getImageData(0, 0, cols, rows).data, inv = isDark();
-  ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = getComputedStyle(canvas).color;
-
-  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
-    const i = (y * cols + x) * 4;
-    const lift = fade * (1 - y / rows) ** 2 * (inv ? -1 : 1);
-    const lum = ((.299 * d[i] + .587 * d[i + 1] + .114 * d[i + 2]) / 255 - .5) * 1.3 + .5 + lift; // a little contrast
-    const t = (BAYER[(y & 3) * 4 + (x & 3)] + .5) / 16;
-
-    if (inv ? lum > t : lum < t) ctx.fillRect(x * cell, y * cell, cell, cell);
-  }
 }
 
 // Dot grid whose dot size falls off from a focal point; it breathes slowly and swells under the pointer.
@@ -89,14 +61,6 @@ function halftone(canvas) {
     host.addEventListener('pointerleave', () => { px = py = -1e4; });
   }
 }
-
-// Standalone dithered pictures load their photo only when they come near the viewport.
-document.querySelectorAll('canvas[data-dither]').forEach(c => {
-  const img = new Image();
-  const draw = () => dither(c, img, +c.dataset.cell || 3, +c.dataset.fade || 0, +(c.dataset.focusY ?? .5));
-  img.addEventListener('load', () => { draw(); new ResizeObserver(draw).observe(c); onTheme(draw); });
-  new IntersectionObserver(([e], io) => { if (e.isIntersecting) { img.src = c.dataset.dither; io.disconnect(); } }, { rootMargin: '600px' }).observe(c);
-});
 
 document.querySelectorAll('canvas[data-halftone]').forEach(halftone);
 
