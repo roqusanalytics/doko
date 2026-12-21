@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.22.6
+
+- Fix drag-and-drop and URL paste handling so overlays consistently block them like keyboard shortcuts and File menu commands.
+- Fix restoring a document's saved sidebar state from overwriting the global sidebar preference, and fix busy dialogs keeping their close button active while saving.
+- Internal: update Vite for security audit compliance and deepen Electron main-process and renderer modules (unified atomic file saves, symmetric AI providers with shared SSE and credential storage, centralized file formats and PDF invariants, and expanded unit tests).
+
 ## 1.22.5
 
 - Fix drag-and-drop and URL paste handling so overlays consistently block them like keyboard shortcuts and File menu commands.
