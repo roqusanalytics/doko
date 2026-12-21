@@ -6,7 +6,11 @@ export const CONTENT_ACCEPT = "application/pdf,.pdf,.doc,.docx,.xlsx,.md,.markdo
 const IPC_PREFIX = /^Error invoking remote method '[^']*': (?:Error: )?/;
 
 export function formatIpcError(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message.replace(IPC_PREFIX, "") : fallback;
+  // Errors from Electron IPC in a parent frame are instances of another realm's Error, not this iframe's Error.
+  const message = error && typeof error === "object" && "message" in error && typeof error.message === "string"
+    ? error.message : "";
+
+  return message ? message.replace(IPC_PREFIX, "") : fallback;
 }
 
 export function downloadBlob(blob: Blob, name: string) {

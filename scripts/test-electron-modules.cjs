@@ -120,7 +120,7 @@ test('updater tracks install kinds, notify-only macOS, and errors', async () => 
     assert.deepEqual(macUpdater.getInstallInfo(), {
       version: '1.0.0',
       mode: 'installed',
-      location: '/Applications',
+      location: path.resolve('/Applications'),
       platform: 'darwin',
       notifyOnly: true,
     });
