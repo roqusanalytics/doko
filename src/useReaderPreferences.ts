@@ -35,6 +35,11 @@ export function useReaderPreferences({ active, gallery, initialGallery, flash }:
     return () => window.removeEventListener("storage", sync);
   }, []);
   useEffect(() => { if (active) window.folioDesktop?.setTheme(nativeAppearanceTheme(theme)); }, [active, theme]);
+  // Seed the sidebar default once on first launch (also used by releaseNotes.ts to detect pre-versioning profiles)
+  // without overwriting the user's global preference when restoring a document's saved view.
+  useEffect(() => {
+    if (!initialGallery && readSetting("folio:sidebar") === null) writeSetting("folio:sidebar", sidebar ? "1" : "0");
+  }, []);
 
   const setSidebarTo = (next: boolean) => {
     setSidebar(next);
