@@ -605,6 +605,8 @@ test('metadata helpers use native preservation and fail closed on unsupported to
 
         if (name === './windows-powershell.cjs') return { systemPowerShell: () => 'system-powershell.exe' };
 
+        if (name === './document-files.cjs') return require('../electron/document-files.cjs');
+
         if (name === 'node:child_process') return { execFile: (program, args, options, done) => {
           commands.push({ program, args, options });
           done(failure === 'command' ? new Error('unsupported') : null, '', '');
