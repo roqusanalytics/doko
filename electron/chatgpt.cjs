@@ -62,7 +62,15 @@ function usageError(code, status) {
   return new Error(`ChatGPT couldn't answer${status ? ` (${status})` : ''}. Please try again.`);
 }
 
-function createChatGPT({ net, store, openExternal, createServer = http.createServer, now = Date.now }) {
+function createChatGPT({
+  net,
+  store,
+  openExternal,
+  createServer = http.createServer,
+  now = Date.now,
+  setTimeoutFn = setTimeout,
+  clearTimeoutFn = clearTimeout,
+}) {
   let session = null; // { accessToken, refreshToken, idToken, expiresAt, scopes, email, name }
   let openIdConfig = null;
   let signInInProgress = null;
@@ -112,7 +120,7 @@ function createChatGPT({ net, store, openExternal, createServer = http.createSer
 
   async function postForm(url, params) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(timeoutError('OpenAI sign-in timed out. Please try again.')), AUTH_TIMEOUT_MS);
+    const timer = setTimeoutFn(() => controller.abort(timeoutError('OpenAI sign-in timed out. Please try again.')), AUTH_TIMEOUT_MS);
 
     try {
       const response = await waitForAbort(net.fetch(url, {
@@ -130,7 +138,7 @@ function createChatGPT({ net, store, openExternal, createServer = http.createSer
 
       return { ok: response.ok, status: response.status, json, text };
     } finally {
-      clearTimeout(timer);
+      clearTimeoutFn(timer);
     }
   }
 
@@ -432,12 +440,12 @@ function createChatGPT({ net, store, openExternal, createServer = http.createSer
     const controller = new AbortController();
     signal = AbortSignal.any([signal, controller.signal]);
     const timeout = () => controller.abort(timeoutError('ChatGPT took too long to respond. Please try again.'));
-    const deadline = setTimeout(timeout, RESPONSE_TIMEOUT_MS);
+    const deadline = setTimeoutFn(timeout, RESPONSE_TIMEOUT_MS);
     let stall;
 
     const waiting = (promise) => {
-      clearTimeout(stall);
-      stall = setTimeout(timeout, RESPONSE_STALL_MS);
+      clearTimeoutFn(stall);
+      stall = setTimeoutFn(timeout, RESPONSE_STALL_MS);
 
       return waitForAbort(promise, signal);
     };
@@ -504,8 +512,8 @@ function createChatGPT({ net, store, openExternal, createServer = http.createSer
 
       if (!completed) throw new Error('The connection to ChatGPT ended early. Please try again.');
     } finally {
-      clearTimeout(deadline);
-      clearTimeout(stall);
+      clearTimeoutFn(deadline);
+      clearTimeoutFn(stall);
     }
   }
 

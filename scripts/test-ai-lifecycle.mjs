@@ -1,10 +1,10 @@
 // Real extraction helper and registered AI handlers; all provider I/O and clocks are offline fakes.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import vm from "node:vm";
 
 const require = createRequire(new URL("../electron/ai.cjs", import.meta.url));
+const { createAi } = require("./ai.cjs");
+const { createChatGPT } = require("./chatgpt.cjs");
 
 const deferred = () => {
   let resolve, reject;
@@ -19,31 +19,51 @@ let passed = 0;
 
 async function check(name, test) { await test(); passed++; console.log(`ok ${name}`); }
 
-
 function backend(fetch, expired = true) {
-  const timers = new Map(); let nextTimer = 0; let now = 0;
-  const handlers = new Map(), events = [];
+  const timers = new Map();
+  let nextTimer = 0;
+  let now = 0;
+  const handlers = new Map();
+  const events = [];
 
-  const sandbox = {
-    module: { exports: {} }, console, process, Buffer, URL, URLSearchParams, TextDecoder, AbortController, AbortSignal,
-    setTimeout(fn, ms) { const id = ++nextTimer; timers.set(id, { fn, at: now + ms });
+  const sessionData = JSON.stringify({
+    accessToken: "fake",
+    refreshToken: "fake-refresh",
+    expiresAt: expired ? 0 : Date.now() + 3_600_000,
+  });
 
- return id; },
-    clearTimeout(id) { timers.delete(id); },
-    require(name) {
-      if (name === "electron") return { app: { getPath: () => "/unused-ai-lifecycle-test" }, net: { fetch },
-        safeStorage: { isAsyncEncryptionAvailable: async () => false } };
-
-      if (name === "node:fs") return { readdirSync: () => [], readFileSync: () => '{"hostId":"test","clientId":"test"}' };
-
-      return require(name);
-    },
+  const store = {
+    canEncrypt: async () => false,
+    hasFile: () => true,
+    removeFile: () => {},
+    readSecret: async () => sessionData,
+    writeSecret: async () => {},
+    readJson: () => ({ hostId: "test", clientId: "test", welcomeSeen: true }),
+    writeJson: () => {},
   };
 
-  const context = vm.createContext(sandbox);
-  vm.runInContext(readFileSync(new URL("../electron/ai.cjs", import.meta.url), "utf8"), context);
-  vm.runInContext(`session = { accessToken: "fake", refreshToken: "fake-refresh", expiresAt: ${expired ? 0 : Date.now() + 3_600_000} };`, context);
-  sandbox.module.exports.register((name, fn) => handlers.set(name, fn), (_name, event) => events.push(event));
+  const chatgpt = createChatGPT({
+    net: { fetch },
+    store,
+    openExternal: async () => {},
+    setTimeoutFn(fn, ms) {
+      const id = ++nextTimer;
+      timers.set(id, { fn, at: now + ms });
+
+      return id;
+    },
+    clearTimeoutFn(id) {
+      timers.delete(id);
+    },
+  });
+
+  const ai = createAi({
+    chatgpt,
+    claude: { cleanStale() {}, status: async () => ({ installed: false }), recheck: async () => ({ installed: false }), ask: async () => {} },
+    openRouter: { status: () => ({ configured: false }), ask: async () => {} },
+  });
+
+  ai.register((name, fn) => handlers.set(name, fn), (_name, event) => events.push(event));
 
   return {
     events, timers,
