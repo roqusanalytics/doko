@@ -86,7 +86,7 @@ export default function PdfRedactDialog({ bytes, name, onApply, onClose }: PdfSe
     finally { clearTimeout(timer); job.current = null; setBusy(false); setSaving(false); }
   };
 
-  return <Modal title="Redact a copy" onClose={saving ? () => {} : onClose}>
+  return <Modal title="Redact a copy" dismissible={!saving} onClose={onClose}>
     <div className="pdf-security pdf-redact" ref={root}>
       <p className="pdf-security-name">{name}</p>
       <p>Drag over private content, or enter an area below. Black areas permanently replace the selected pixels in a new copy. The original stays unchanged.</p>

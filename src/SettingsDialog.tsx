@@ -2,9 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { SelectMenu } from "./SelectMenu";
 import { Modal } from "./Dialogs";
 import { WINDOW_TRANSPARENCY_KEY, saveWindowTransparency } from "./appearance";
-import { readSetting, removeSetting } from "./preferences";
+import { readSetting } from "./preferences";
+import { clearSignature, hasSavedSignature } from "./signatures";
 import { AppearanceSettings } from "./AppearanceSettings";
-import { CLAUDE_CODE_URL, PROVIDERS, savedProvider, saveAiPreference, signInChatGPT, USAGE_URL, type AiProvider } from "./ai";
+import { CLAUDE_CODE_URL, PROVIDERS, savedProvider, setAiProvider, signInChatGPT, USAGE_URL, type AiProvider } from "./ai";
 import { OpenRouterSettings } from "./OpenRouterSettings";
 import { updateSummary } from "./updates";
 import { ScanLanguagePicker } from "./ScanLanguagePicker";
@@ -249,7 +250,7 @@ export function SettingsDialog(props: Props | { initialSection: "Ask AI"; onClos
   }, [ai, section]);
 
   // Signature
-  const [savedSignature, setSavedSignature] = useState(() => !!readSetting("folio:signature"));
+  const [savedSignature, setSavedSignature] = useState(hasSavedSignature);
 
   return (
     <Modal title="Settings" onClose={onClose}>
@@ -292,7 +293,7 @@ export function SettingsDialog(props: Props | { initialSection: "Ask AI"; onClos
             <Row label="Provider">
               <SelectMenu label="Ask AI provider" className="ai-provider" value={provider} onChange={value => {
                 const next = value as AiProvider;
-                setProvider(next); setError(null); saveAiPreference("folio:ai-provider", next);
+                setProvider(next); setError(null); setAiProvider(next);
               }} options={Object.entries(PROVIDERS).map(([value, label]) => ({ value, label }))} />
             </Row>
             {provider === "chatgpt" && <Row
@@ -334,7 +335,7 @@ export function SettingsDialog(props: Props | { initialSection: "Ask AI"; onClos
             ? "Saved on this computer (unencrypted) for quick signing."
             : "None. You can choose to remember one when you sign a document."}>
             <button className="btn ghost" disabled={!savedSignature} onClick={() => {
-              if (removeSetting("folio:signature")) setSavedSignature(false);
+              if (clearSignature()) setSavedSignature(false);
               else setError("Couldn't forget the signature. Please try again.");
             }}>Forget</button>
           </Row>

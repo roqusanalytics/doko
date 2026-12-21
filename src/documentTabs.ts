@@ -140,10 +140,7 @@ export class DocumentTabs {
       if (!source || tab.key === this.active || (tab.dirty && !reader.canSuspendDirty) ||
         tab.closing || tab.reader !== reader || !this.entries.includes(tab)) return;
       tab.source = source;
-      tab.reader = undefined;
-      tab.frame?.disposeReader?.();
-      tab.frame?.remove();
-      tab.frame = undefined;
+      this.resetFrame(tab);
     } catch { /* Keep the live reader when storage or flushing fails. */ }
     finally {
       tab.suspending = false;
@@ -370,13 +367,10 @@ export class DocumentTabs {
     const recent = tab.contentId ? await getRecent(tab.contentId) : undefined;
 
     if (tab.contentId && !recent) throw new Error("The saved document isn't available. Close this tab and open the file again.");
-    tab.reader = undefined;
     tab.dirty = false;
     tab.source = tab.content ? { kind: "content", name: tab.content.name, document: tab.content }
       : recent ? { kind: "blob", name: recent.name, blob: recent.data, recentId: recent.id } : tab.source;
-    tab.frame?.disposeReader?.();
-    tab.frame?.remove();
-    tab.frame = undefined;
+    this.resetFrame(tab);
     this.select(key);
   }
   async close(key: number) {
@@ -402,8 +396,7 @@ export class DocumentTabs {
     window.clearTimeout(tab.suspendTimer);
     const index = this.entries.indexOf(tab);
     this.entries.splice(index, 1);
-    tab.frame?.disposeReader?.();
-    tab.frame?.remove();
+    this.resetFrame(tab);
 
     if (tab.content?.id) void window.folioDesktop?.content.release(tab.content.id);
 
@@ -432,26 +425,28 @@ export class DocumentTabs {
       else this.cycle(command === "next" ? 1 : -1);
     });
     const conversions = new Map<string, number>();
-    desktop?.content.onOpen((document, token) => {
-      const source: OpenSource = { kind: "content", name: document.name, document };
-      const key = token && conversions.get(token);
 
-      if (token && key) { conversions.delete(token); this.finishConversion(key, source); }
-      else this.open([source]);
-    });
+    const resolveConversion = (token: string | undefined, source: OpenSource, openOnMiss: boolean) => {
+      const key = token ? conversions.get(token) : undefined;
+
+      if (token && key) {
+        conversions.delete(token);
+        this.finishConversion(key, source);
+      } else if (openOnMiss) {
+        this.open([source]);
+      }
+    };
+
+    desktop?.content.onOpen((document, token) =>
+      resolveConversion(token, { kind: "content", name: document.name, document }, true),
+    );
     desktop?.onConverting((name, token) => conversions.set(token, this.open([{ kind: "converting", name }])));
-    desktop?.onOpenFile((name, data, note, token) => {
-      const source: OpenSource = { kind: "bytes", name, data, note };
-      const key = token && conversions.get(token);
-
-      if (token && key) { conversions.delete(token); this.finishConversion(key, source); }
-      else this.open([source]);
-    });
-    desktop?.onOpenFailed((message, token) => {
-      const key = conversions.get(token);
-
-      if (key) { conversions.delete(token); this.finishConversion(key, { kind: "error", name: "", message }); }
-    });
+    desktop?.onOpenFile((name, data, note, token) =>
+      resolveConversion(token, { kind: "bytes", name, data, note }, true),
+    );
+    desktop?.onOpenFailed((message, token) =>
+      resolveConversion(token, { kind: "error", name: "", message }, false),
+    );
     window.addEventListener("beforeunload", event => {
       if (this.entries.some(tab => tab.dirty)) event.preventDefault();
     });

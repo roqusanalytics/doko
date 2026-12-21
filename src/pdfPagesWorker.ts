@@ -1,27 +1,18 @@
 import type { PdfPageChange } from "./pdfPages";
+import { runPdfWorker } from "./pdfInput";
 
-function pagesWorker(bytes: Uint8Array, signal: AbortSignal, change?: PdfPageChange): Promise<{ count?: number; bytes?: Uint8Array }> {
-  signal.throwIfAborted();
-
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./pdfPages.worker.ts", import.meta.url), { type: "module" });
-
-    const finish = (error?: unknown, output?: { count?: number; bytes?: Uint8Array }) => {
-      clearTimeout(timer); signal.removeEventListener("abort", abort); worker.terminate();
-
-      if (error) reject(error); else resolve(output!);
-    };
-
-    const abort = () => finish(signal.reason);
-    const timer = setTimeout(() => finish(new Error("PDF page processing timed out. Try a smaller PDF.")), 60_000);
-    worker.onmessage = ({ data }) => finish(data.error ? new Error(data.error) : undefined, data);
-    worker.onerror = () => finish(new Error("PDF page processing failed. Try again."));
-    worker.onmessageerror = () => finish(new Error("Couldn't read the processed PDF. Try again."));
-    signal.addEventListener("abort", abort, { once: true });
-
-    // Clone inputs: the renderer still needs these bytes for preview, Apply and Undo.
-    try { worker.postMessage({ bytes, change }); } catch (error) { finish(error); }
-  });
+function pagesWorker(bytes: Uint8Array, signal: AbortSignal, change?: PdfPageChange) {
+  // Clone inputs via structured clone: the renderer still needs these bytes for preview, Apply and Undo.
+  return runPdfWorker<{ bytes: Uint8Array; change?: PdfPageChange }, { count?: number; bytes?: Uint8Array; error?: string }>(
+    () => new Worker(new URL("./pdfPages.worker.ts", import.meta.url), { type: "module" }),
+    { bytes, change },
+    signal,
+    {
+      timeout: "PDF page processing timed out. Try a smaller PDF.",
+      failed: "PDF page processing failed. Try again.",
+      messageError: "Couldn't read the processed PDF. Try again.",
+    },
+  );
 }
 
 export async function inspectPdfPagesInWorker(bytes: Uint8Array, signal: AbortSignal) {

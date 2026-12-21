@@ -1,4 +1,4 @@
-const { randomUUID } = require("node:crypto");
+const { withIsolatedSession } = require("./isolated-session.cjs");
 
 function validatePrintJob(job) {
   if (!job || !["Letter", "A4", "Legal"].includes(job.paper) || ![150, 300, 600].includes(job.dpi) || typeof job.landscape !== "boolean"
@@ -39,7 +39,7 @@ function printHtml(job) {
 }
 
 function registerPrinting(handle, getOwner) {
-  const { BrowserWindow } = require("electron");
+  const { BrowserWindow, session } = require("electron");
   let printing = false;
   handle("folio:printers", async () => (await getOwner().webContents.getPrintersAsync()).map(p => ({ name: p.name, displayName: p.displayName, isDefault: p.isDefault })));
   handle("folio:print-sheets", async (_event, job) => {
@@ -52,29 +52,30 @@ function registerPrinting(handle, getOwner) {
       const owner = getOwner();
 
       if (job.printer && !(await owner.webContents.getPrintersAsync()).some(p => p.name === job.printer)) throw new Error("The selected printer is no longer available.");
-      printWindow = new BrowserWindow({ show: false, parent: owner, width: 800, height: 1000,
-        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, partition: `folio-print-${randomUUID()}` } });
-      printWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      printWindow.webContents.on("will-navigate", event => event.preventDefault());
-      printWindow.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
-      // Large high-DPI jobs exceed Chromium's URL length limit. Serve the in-memory
-      // document through this window's private session, without encoding it into the URL.
-      const printSession = printWindow.webContents.session;
-      printSession.protocol.handle("folio-print", request => request.url === "folio-print://job/index.html"
-        ? new Response(printHtml(job), { headers: { "Content-Type": "text/html; charset=utf-8" } })
-        : new Response("Not found", { status: 404 }));
 
-      try { await printWindow.loadURL("folio-print://job/index.html"); }
-      finally { printSession.protocol.unhandle("folio-print"); }
+      return await withIsolatedSession(session, "folio-print", async (printSession) => {
+        printWindow = new BrowserWindow({ show: false, parent: owner, width: 800, height: 1000,
+          webPreferences: { session: printSession, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+        printWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+        printWindow.webContents.on("will-navigate", event => event.preventDefault());
+        // Large high-DPI jobs exceed Chromium's URL length limit. Serve the in-memory
+        // document through this window's private session, without encoding it into the URL.
+        printSession.protocol.handle("folio-print", request => request.url === "folio-print://job/index.html"
+          ? new Response(printHtml(job), { headers: { "Content-Type": "text/html; charset=utf-8" } })
+          : new Response("Not found", { status: 404 }));
 
-      await printWindow.webContents.executeJavaScript("Promise.all([...document.images].map(image => image.decode()))");
+        try { await printWindow.loadURL("folio-print://job/index.html"); }
+        finally { printSession.protocol.unhandle("folio-print"); }
 
-      return await new Promise(resolve => {
-        printWindow.webContents.print({ silent: false, printBackground: true, deviceName: job.printer,
-          copies: job.copies, collate: true, pageSize: job.paper, landscape: job.landscape, dpi: { horizontal: job.dpi, vertical: job.dpi },
-          margins: { marginType: "none" }, scaleFactor: 100, pagesPerSheet: 1,
-          duplexMode: job.booklet ? (job.landscape ? "shortEdge" : "longEdge") : "simplex" },
-        (ok, error) => resolve({ ok, error: ok ? undefined : error || "Printing cancelled or failed." }));
+        await printWindow.webContents.executeJavaScript("Promise.all([...document.images].map(image => image.decode()))");
+
+        return await new Promise(resolve => {
+          printWindow.webContents.print({ silent: false, printBackground: true, deviceName: job.printer,
+            copies: job.copies, collate: true, pageSize: job.paper, landscape: job.landscape, dpi: { horizontal: job.dpi, vertical: job.dpi },
+            margins: { marginType: "none" }, scaleFactor: 100, pagesPerSheet: 1,
+            duplexMode: job.booklet ? (job.landscape ? "shortEdge" : "longEdge") : "simplex" },
+          (ok, error) => resolve({ ok, error: ok ? undefined : error || "Printing cancelled or failed." }));
+        });
       });
     } catch (error) { return { ok: false, error: error.message }; }
     finally { if (printWindow && !printWindow.isDestroyed()) printWindow.destroy(); printing = false; }

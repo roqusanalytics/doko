@@ -1,9 +1,43 @@
 import { PDFDocument, PDFHexString, PDFString } from "pdf-lib/es";
 import { checkPdfSize } from "./pdfInput";
+import type { PDFViewer } from "./viewer";
 
 export type TextMarkupStyle = "Underline" | "StrikeOut";
 
 export interface TextMarkupQuad { page: number; points: number[] }
+
+export function textMarkupQuads(range: Range, viewer: PDFViewer, pageCount: number): TextMarkupQuad[] {
+  const rects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+  const quads: TextMarkupQuad[] = [];
+
+  for (let index = 0; index < pageCount; index++) {
+    const view = viewer.getPageView(index);
+    const layer = view?.div.querySelector(".textLayer");
+
+    if (!layer) continue;
+    const box = layer.getBoundingClientRect();
+    const seen = new Set<string>();
+
+    for (const rect of rects) {
+      if (rect.left < box.left - 1 || rect.right > box.right + 1 || rect.top < box.top - 1 || rect.bottom > box.bottom + 1) continue;
+      const key = [rect.left, rect.top, rect.right, rect.bottom].map(n => n.toFixed(1)).join();
+
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const points = [
+        [rect.left, rect.top],
+        [rect.right, rect.top],
+        [rect.left, rect.bottom],
+        [rect.right, rect.bottom],
+      ].flatMap(([x, y]) => view.viewport.convertToPdfPoint(x - box.left, y - box.top));
+
+      quads.push({ page: index + 1, points });
+    }
+  }
+
+  return quads;
+}
 
 export async function addTextMarkup(bytes: Uint8Array, quads: TextMarkupQuad[], style: TextMarkupStyle, color: string, note = "") {
   checkPdfSize(bytes.byteLength);

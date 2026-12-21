@@ -104,3 +104,43 @@ export function trackPageImages(eventBus: EventBus) {
     paintImageOverlay(host, canvas, source.pdfPage, source.viewport?.rotation ?? 0);
   });
 }
+
+export interface PageImageHit {
+  pageNumber: number;
+  region: ImageRegion;
+  rotation: number;
+  href: string | null;
+}
+
+/** Finds the smallest interactive PDF image region under a pointer click, skipping tiny icons and full-page scans. */
+export function imageTargetAt(
+  getPageView: (index: number) => { pdfPage?: PageLike; viewport?: { rotation: number } } | undefined,
+  target: EventTarget | null,
+  clientX: number,
+  clientY: number,
+): PageImageHit | null {
+  const pageEl = target instanceof Element ? target.closest<HTMLElement>(".page") : null;
+  const pageNumber = Number(pageEl?.dataset.pageNumber);
+  const view = pageNumber ? getPageView(pageNumber - 1) : undefined;
+  const surface = pageEl?.querySelector(".canvasWrapper");
+
+  if (!view?.pdfPage || !view.viewport || !surface) return null;
+  const box = surface.getBoundingClientRect();
+  const x = (clientX - box.left) / box.width;
+  const y = (clientY - box.top) / box.height;
+
+  const hits = imageRegions(view.pdfPage, view.viewport.rotation).filter((r) => {
+    const w = (r.right - r.left) * box.width;
+    const h = (r.bottom - r.top) * box.height;
+
+    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom && w >= 40 && h >= 40 && (r.right - r.left) * (r.bottom - r.top) < 0.85;
+  });
+
+  if (!hits.length) return null;
+  const region = hits.reduce((a, b) => ((a.right - a.left) * (a.bottom - a.top) <= (b.right - b.left) * (b.bottom - b.top) ? a : b));
+
+  const link = document.elementsFromPoint(clientX, clientY)
+    .find((el): el is HTMLAnchorElement => el instanceof HTMLAnchorElement && /^https?:/i.test(el.href) && !!el.closest(".annotationLayer"));
+
+  return { pageNumber, region, rotation: view.viewport.rotation, href: link?.href ?? null };
+}

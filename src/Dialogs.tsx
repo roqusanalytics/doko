@@ -2,8 +2,15 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PDFDocumentProxy } from "./pdf";
 import { Icon } from "./icons";
 import { keys } from "./platform";
+import { formatBytes, parseWebUrl } from "./format";
+import { editionLabel } from "./updates";
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, dismissible = true, children }: {
+  title: string;
+  onClose: () => void;
+  dismissible?: boolean;
+  children: ReactNode;
+}) {
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -32,18 +39,28 @@ return;}
  if(previous?.isConnected)previous.focus();};
   }, []);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && dismissible) onClose();
+    };
+
     window.addEventListener("keydown", onKey);
 
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, dismissible]);
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (!dismissible || e.target !== e.currentTarget) return;
+        e.preventDefault();
+        onClose();
+      }}
+    >
       <div ref={panel} className="modal" role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head">
           <h2>{title}</h2>
-          <button className="pill-btn" onClick={onClose} aria-label="Close">
+          <button className="pill-btn" disabled={!dismissible} onClick={onClose} aria-label="Close">
             <Icon name="close" size={16} />
           </button>
         </div>
@@ -52,21 +69,6 @@ return;}
     </div>
   );
 }
-
-export function formatBytes(n: number) {
-  if (n < 1024) return `${n} B`;
-
-  if (n < 1024 ** 2) return `${(n / 1024).toFixed(0)} KB`;
-
-  return `${(n / 1024 ** 2).toFixed(1)} MB`;
-}
-
-const EDITIONS: Record<string, string> = {
-  installed: "Installed",
-  portable: "Portable - update manually",
-  appimage: "AppImage",
-  package: "Linux package (updates via apt)",
-};
 
 export function AboutDialog({ onClose }: { onClose: () => void }) {
   const desktop = window.folioDesktop;
@@ -84,7 +86,7 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
   return <Modal title="About Doko" onClose={onClose}>
     <dl className="info-list">
       <div><dt>Version</dt><dd>{info?.version ?? (desktop ? "Loading..." : "Browser edition")}</dd></div>
-      <div><dt>Edition</dt><dd>{EDITIONS[info?.mode ?? ""] ?? (desktop ? "Development" : "Web")}</dd></div>
+      <div><dt>Edition</dt><dd>{editionLabel(info?.mode, !!desktop)}</dd></div>
       {info && <div><dt>Location</dt><dd className="installation-path">{info.location}</dd></div>}
     </dl>
     <div className="about-update">
@@ -195,23 +197,6 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
       </dl>
     </Modal>
   );
-}
-
-/** Returns the http(s) URL in `text`, or null if it isn't a single web link. */
-export function parseWebUrl(text: string | null | undefined) {
-  const value = (text ?? "").trim();
-
-  if (!value || /\s/.test(value)) return null;
-
-  try {
-    const explicit = /^[a-z][a-z\d+.-]*:/i.test(value);
-    const url = new URL(explicit ? value : "https://" + value);
-
-    // Without a scheme, only accept text that looks like a domain ("example.com/a.pdf").
-    return (url.protocol === "http:" || url.protocol === "https:") && (explicit || url.hostname.includes(".")) ? url.toString() : null;
-  } catch {
-    return null;
-  }
 }
 
 export function OpenUrlDialog({ initial = "", onSubmit, onClose }: { initial?: string; onSubmit: (url: string) => void; onClose: () => void }) {

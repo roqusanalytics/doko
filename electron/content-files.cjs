@@ -4,19 +4,13 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { checkDiskPath, readRegular, sameFile } = require("./document-files.cjs");
 
-const { createSaveTemp, copySaveTemp } = require("./save-metadata.cjs");
+const { commitFile, digest: hash, isPermissionError, snapshotFile } = require("./save-metadata.cjs");
 const { decodeCanvasDocument, validateCanvasDocument } = require("./canvas-document-file.cjs");
 
-const MARKDOWN_FILE = /\.(md|markdown)$/i;
-const TEXT_FILE = /\.txt$/i;
-const CSV_FILE = /\.csv$/i;
-const SVG_FILE = /\.svg$/i;
-const HTML_FILE = /\.html?$/i;
-const CANVAS_DOCUMENT_FILE = /\.excalidraw$/i;
+const {
+  MARKDOWN_FILE, TEXT_FILE, CSV_FILE, SVG_FILE, HTML_FILE, CANVAS_DOCUMENT_FILE, XLSX_FILE, IMAGE_FILE, isContentFile,
+} = require("./file-formats.cjs");
 
-// .xls is routed here too, so the reader can tell the user to save it as .xlsx.
-const XLSX_FILE = /\.xlsx?$/i;
-const IMAGE_FILE = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
 const MAX_MARKDOWN_BYTES = 5 * 1024 * 1024;
 
 // Excalidraw caps each embedded image at 4 MB but not the drawing, whose images are stored as base64.
@@ -34,8 +28,7 @@ const fileFormat = file => TEXT_FILE.test(file) ? "text" : CSV_FILE.test(file) ?
 
 // What a copy of each text-based format must be named: the pattern it must match and the words for the error.
 const COPY_NAME = { text: [TEXT_FILE, "a .txt"], csv: [CSV_FILE, "a .csv"], svg: [SVG_FILE, "a .svg"], excalidraw: [CANVAS_DOCUMENT_FILE, "an .excalidraw"] };
-const hash = data => crypto.createHash("sha256").update(data).digest("hex");
-const conflict = () => Object.assign(new Error("The file changed on disk. Reload it or save a copy."), { conflict: true });
+const conflictMessage = "The file changed on disk. Reload it or save a copy.";
 const compareNames = (a, b) => a.localeCompare(b, "en", { numeric: true, sensitivity: "base" }) || (a < b ? -1 : a > b ? 1 : 0);
 
 async function regular(file) {
@@ -51,17 +44,11 @@ async function regular(file) {
   return resolved;
 }
 
-async function snapshot(file, name = "Markdown") {
-  const before = await fsp.lstat(file, { bigint: true });
-
-  if (before.size > sizeLimit(name)) throw tooLarge(name);
-  const data = await readRegular(file, sizeLimit(name));
-  const after = await fsp.lstat(file, { bigint: true });
-
-  if (!sameFile(before, after) || before.ctimeNs !== after.ctimeNs) throw conflict();
-
-  return { data, stat: after, digest: hash(data) };
-}
+const snapshot = (file, name = "Markdown") => snapshotFile(file, {
+  maxBytes: sizeLimit(name),
+  tooLargeMessage: tooLarge(name).message,
+  conflictMessage,
+});
 
 function decodeMarkdown(data) {
   let text;
@@ -581,50 +568,16 @@ function createContentFiles({ chooseSavePath, confirmTrash, trashItem, requestTr
         }
       }
 
-      let expected;
+      const { root, directory, source } = await commitFile(file, data, {
+        expectedSource: record.source,
+        isNew: copy,
+        maxBytes: sizeLimit(name),
+        tooLargeMessage: tooLarge(name).message,
+        conflictMessage,
+        readOnlyFileMessage: "This file is read-only. Save a copy in another folder.",
+        readOnlyFolderMessage: "This folder is read-only. Save a copy elsewhere.",
+      });
 
-      try { expected = await snapshot(file, name); }
-      catch (error) { if (!copy && error.code === "ENOENT") throw conflict();
-
- if (!copy || error.code !== "ENOENT") throw error; }
-
-      // Metadata may change between saves without a content edit (for example, cloud sync).
-      if (!copy && (!sameFile(expected.stat, record.source.stat) || expected.digest !== record.source.digest)) throw conflict();
-
-      if (expected && !(expected.stat.mode & 0o222n)) throw new Error("This file is read-only. Save a copy in another folder.");
-      const root = path.dirname(file), directory = await fsp.lstat(root, { bigint: true });
-
-      if (!directory.isDirectory() || !(directory.mode & 0o222n)) throw new Error("This folder is read-only. Save a copy elsewhere.");
-      const pending = await createSaveTemp(root, expected && { file, stat: expected.stat });
-      const { temp } = pending;
-      let handle = pending.handle;
-
-      try {
-        await handle.writeFile(data); await pending.verify(); await handle.sync(); await handle.close(); handle = null;
-
-        if (!sameFile(directory, await fsp.lstat(root, { bigint: true }))) throw conflict();
-
-        if (expected) {
-          const current = await snapshot(file, name);
-
-          if (!sameFile(expected.stat, current.stat) || expected.digest !== current.digest || expected.stat.ctimeNs !== current.stat.ctimeNs) throw conflict();
-        } else {
-          try { await fsp.lstat(file); throw conflict(); } catch (error) { if (error.code !== "ENOENT") throw error; }
-        }
-
-        if (expected) await fsp.rename(temp, file);
-        else {
-          try { await fsp.link(temp, file); }
-          catch (error) {
-            if (!["ENOTSUP", "EOPNOTSUPP", "EPERM", "EXDEV"].includes(error.code)) throw error;
-            await copySaveTemp(temp, file);
-          }
-        }
-      } finally { await handle?.close(); await pending.cleanup(); }
-
-      const source = await snapshot(file, name);
-
-      if (source.digest !== hash(data)) throw conflict();
       identities.delete(record.key);
       Object.assign(record, { file, root, directory, key: `${kind}:${file}`, source, text: normalized, encoding });
 
@@ -633,7 +586,7 @@ function createContentFiles({ chooseSavePath, confirmTrash, trashItem, requestTr
 
       return { ok: true, document: document(record) };
     } catch (error) {
-      return error.conflict ? { conflict: true } : error.unencodable ? { unencodable: true, error: error.message } : { error: error.code === "EACCES" || error.code === "EPERM" || error.code === "EROFS" ? "Couldn't write this file. Save a copy in another folder." : error.message };
+      return error.conflict ? { conflict: true } : error.unencodable ? { unencodable: true, error: error.message } : { error: isPermissionError(error) ? "Couldn't write this file. Save a copy in another folder." : error.message };
     } finally {
       if (destinationKey) savingAs.delete(destinationKey);
 
@@ -650,4 +603,4 @@ function createContentFiles({ chooseSavePath, confirmTrash, trashItem, requestTr
     clear() { records.clear(); identities.clear(); } };
 }
 
-module.exports = { createContentFiles, imageInfo, MARKDOWN_FILE, TEXT_FILE, CSV_FILE, SVG_FILE, HTML_FILE, CANVAS_DOCUMENT_FILE, XLSX_FILE, IMAGE_FILE, MAX_MARKDOWN_BYTES, MAX_CANVAS_DOCUMENT_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS };
+module.exports = { createContentFiles, isContentFile, imageInfo, MARKDOWN_FILE, TEXT_FILE, CSV_FILE, SVG_FILE, HTML_FILE, CANVAS_DOCUMENT_FILE, XLSX_FILE, IMAGE_FILE, MAX_MARKDOWN_BYTES, MAX_CANVAS_DOCUMENT_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS };

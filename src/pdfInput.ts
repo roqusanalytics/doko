@@ -13,6 +13,54 @@ export function checkPageCount(count: number) {
   if (count > MAX_PDF_PAGES) throw new Error("Doko can open PDFs with up to 10,000 pages.");
 }
 
+export function checkPdfHeader(
+  bytes: Uint8Array,
+  messages: { empty?: string; invalid?: string } = {},
+) {
+  checkPdfSize(bytes.byteLength);
+
+  if (!bytes.byteLength) throw new Error(messages.empty ?? "This PDF is empty.");
+
+  if (!new TextDecoder().decode(bytes.subarray(0, 1024)).includes("%PDF-")) {
+    throw new Error(messages.invalid ?? "Choose a valid PDF.");
+  }
+}
+
+export function runPdfWorker<TReq, TRes extends { error?: string }>(
+  createWorker: () => Worker,
+  payload: TReq,
+  signal: AbortSignal,
+  errors: { timeout: string; failed: string; messageError: string },
+): Promise<TRes> {
+  signal.throwIfAborted();
+
+  return new Promise((resolve, reject) => {
+    const worker = createWorker();
+
+    const finish = (error?: Error, output?: TRes) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      worker.terminate();
+
+      if (error) reject(error);
+      else resolve(output!);
+    };
+
+    const abort = () => finish(signal.reason instanceof Error ? signal.reason : new Error("Cancelled."));
+    const timer = setTimeout(() => finish(new Error(errors.timeout)), 60_000);
+    worker.onmessage = ({ data }: MessageEvent<TRes>) => finish(data.error ? new Error(data.error) : undefined, data);
+    worker.onerror = () => finish(new Error(errors.failed));
+    worker.onmessageerror = () => finish(new Error(errors.messageError));
+    signal.addEventListener("abort", abort, { once: true });
+
+    try {
+      worker.postMessage(payload);
+    } catch (error) {
+      finish(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
 export async function readPdfBlob(blob: Blob, signal: AbortSignal, limit = MAX_PDF_BYTES): Promise<Uint8Array> {
   checkPdfSize(blob.size, limit);
   signal.throwIfAborted();
@@ -95,4 +143,47 @@ export async function readPdfResponse(response: Response, signal: AbortSignal, l
     signal.removeEventListener("abort", cancel);
     reader?.releaseLock();
   }
+}
+
+/** Downloads a PDF from a web URL, using desktop IPC when available or cross-origin fetch in browser edition. */
+export async function fetchPdfFromUrl(
+  url: string,
+  signal: AbortSignal,
+): Promise<{ name: string; data: Uint8Array } | null> {
+  const host = new URL(url).hostname;
+
+  if (window.folioDesktop) {
+    // Closing the tab or opening something else stops the download in the desktop shell too,
+    // which otherwise keeps every other link waiting until it gives up.
+    const desktop = window.folioDesktop;
+    const request = crypto.randomUUID();
+    const stop = () => { void desktop.cancelFetchPdf(request).catch(() => {}); };
+
+    signal.addEventListener("abort", stop, { once: true });
+
+    try {
+      return await desktop.fetchPdf(url, request);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+
+  // The browser edition can only read links whose server allows cross-origin requests.
+  // A minute to answer, and a minute for any pause after that: not a limit on the whole download.
+  const slow = new AbortController();
+  const answering = window.setTimeout(() => slow.abort(), 60_000);
+
+  const res = await fetch(url, { signal: AbortSignal.any([signal, slow.signal]) }).catch(() => {
+    throw new Error(`Couldn't download from ${host}. The site may not allow it.`);
+  }).finally(() => window.clearTimeout(answering));
+
+  const data = await readPdfResponse(res, signal, undefined, 60_000);
+  const rawName = new URL(res.url || url).pathname.split("/").filter(Boolean).pop() || host;
+  let name = rawName;
+
+  try {
+    name = decodeURIComponent(rawName);
+  } catch {}
+
+  return { name: /\.pdf$/i.test(name) ? name : name + ".pdf", data };
 }

@@ -1,7 +1,7 @@
 import { AnnotationEditorType } from "pdfjs-dist";
 import type { PDFDocumentProxy } from "./pdf";
 import type { PDFViewer } from "./viewer";
-import { readSetting } from "./preferences";
+import { readSetting, removeSetting, writeSetting } from "./preferences";
 
 export interface SignatureImage { url: string; width: number; height: number }
 
@@ -134,12 +134,44 @@ export function cleanSignature(source: HTMLCanvasElement, crop: number[], thresh
   return { url: trimmed.toDataURL("image/png"), width: trimmed.width, height: trimmed.height };
 }
 
+const SIGNATURE_KEY = "folio:signature";
+
 export function readSignature(): SignatureImage | null {
   try {
-    const value = JSON.parse(readSetting("folio:signature") || "null");
+    const value = JSON.parse(readSetting(SIGNATURE_KEY) || "null");
 
     return value && typeof value.url === "string" && value.url.startsWith("data:image/png;base64,")
       && value.url.length < 4000000 && Number.isFinite(value.width) && Number.isFinite(value.height)
       && value.width > 0 && value.height > 0 ? value : null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
+}
+
+export function saveSignature(signature: SignatureImage): boolean {
+  return writeSetting(SIGNATURE_KEY, JSON.stringify(signature));
+}
+
+export function clearSignature(): boolean {
+  return removeSetting(SIGNATURE_KEY);
+}
+
+export function hasSavedSignature(): boolean {
+  return !!readSetting(SIGNATURE_KEY);
+}
+
+export function placeSignatureAt(
+  signature: Pick<SignatureImage, "width" | "height">,
+  pointX: number,
+  pointY: number,
+  requestedWidth: number,
+  viewBox: readonly number[],
+): number[] {
+  const [left, bottom, right, top] = viewBox;
+  const width = Math.min(requestedWidth, right - left, (top - bottom) * signature.width / signature.height);
+  const height = width * signature.height / signature.width;
+  const positionX = Math.max(left, Math.min(right - width, pointX - width / 2));
+  const positionY = Math.max(bottom, Math.min(top - height, pointY - height / 2));
+
+  return [positionX, positionY, positionX + width, positionY + height];
 }

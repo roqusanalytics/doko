@@ -9,27 +9,27 @@ import {
   SpreadMode,
 } from "./viewer";
 import { AnnotationEditorParamsType, AnnotationEditorType } from "pdfjs-dist";
-import { loadPdf, copyPdfPages, pdfBlob, thumbnailDataUrl, type PDFDocumentProxy } from "./pdf";
+import { assertEditablePdf, isUnencryptedPdf, loadPdf, pdfBlob, thumbnailDataUrl, type PDFDocumentProxy } from "./pdf";
 import { changesForCopy, recordPdfSave } from "./pdfCopy";
 import { contentKey, getRecent, MAX_RECENT_FILE_BYTES, onStoredDataCleared, removeRecent, saveRecent, updateLastPage } from "./recent";
-import { readPdfBlob, readPdfResponse } from "./pdfInput";
+import { fetchPdfFromUrl, readPdfBlob, readPdfResponse } from "./pdfInput";
 import { FIT_SCALES, flushViews, readView, writeView, type ReadingView } from "./session";
 import { DocumentTabBar } from "./DocumentTabBar";
 import { trackTitlebar } from "./titlebar";
 import type { DocumentTabs, OpenSource } from "./documentTabs";
 import { readGalleryImage } from "./galleryImage";
-import { IPC_PREFIX, localSources, pickReaderFiles } from "./content-source";
+import { downloadBlob, formatIpcError, localSources, pickReaderFiles } from "./content-source";
 import { SearchResults } from "./SearchResults";
 import { Icon, type IconName } from "./icons";
 import { IconButton } from "./IconButton";
 import { Welcome } from "./Welcome";
 import { Sidebar, type SidebarTab } from "./Sidebar";
 import { MarkupController, type Mark, type MarkupState } from "./markup";
-import { HighlightMenu, NoteBox, SelectionPopover, textMarkupQuads, useTextSelection, type SelectionInfo } from "./Selection";
+import { HighlightMenu, NoteBox, SelectionPopover, useTextSelection, type SelectionInfo } from "./Selection";
 import { NotesPanel } from "./NotesPanel";
 import { notesJson, notesMarkdown } from "./noteExport";
 import { copyImage, copyText } from "./clipboard";
-import { imageRegions, trackPageImages } from "./nightImages";
+import { imageTargetAt, trackPageImages } from "./nightImages";
 import { recognizeScannedPages } from "./pageOcr";
 import { OcrFindController } from "./OcrFindController";
 import { ImageMenu, ImageViewer, type ImageTarget } from "./ImageViewer";
@@ -48,7 +48,7 @@ import type { PdfChange } from "./versionHistory";
 import { SettingsDialog } from "./SettingsDialog";
 import { UpdateButton } from "./UpdateButton";
 import { ChangelogDialog } from "./ChangelogDialog";
-import type { TextMarkupStyle } from "./textMarkup";
+import { textMarkupQuads, type TextMarkupStyle } from "./textMarkup";
 
 const PhotoEditDialog = lazy(() => import("./PhotoEditDialog"));
 const PdfPagesDialog = lazy(() => import("./PdfPagesDialog"));
@@ -71,7 +71,7 @@ import DocumentExportDialog from "./DocumentExportDialog";
 import type { ExportSnapshot } from "./documentExport";
 import { useReaderPreferences } from "./useReaderPreferences";
 import { useReaderPrinting } from "./useReaderPrinting";
-import { useReaderDrop } from "./useReaderDrop";
+import { isTypingTarget, useReaderDrop } from "./useReaderDrop";
 
 type Tool = "select" | "highlight" | "ink" | "freetext";
 
@@ -140,15 +140,6 @@ interface Pending {
   error?: string;
 }
 
-function saveBlob(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
-
 export default function App({ tabs, tabKey, upgradeNotes, initialGallery }: { tabs: DocumentTabs; tabKey: number; upgradeNotes: Release[]; initialGallery?: GalleryDocument }) {
   const headerRef = useRef<HTMLElement>(null);
   const active = useSyncExternalStore(tabs.subscribe, () => tabs.active === tabKey);
@@ -208,12 +199,11 @@ export default function App({ tabs, tabKey, upgradeNotes, initialGallery }: { ta
     }
   }), []);
   const persistRef = useRef(false);
-  const exporting = useRef<PDFDocumentProxy | null>(null);
 
   const [doc, setDoc] = useState<OpenDoc | null>(null);
   const [gallery, setGallery] = useState(initialGallery);
 
-  const { theme, setThemeTo, night, setNightTo, sidebar, setSidebar, spread, setSpread, setSpreadTo, spreadRef,
+  const { theme, setThemeTo, night, setNightTo, sidebar, setSidebar, setSidebarTo, spread, setSpread, setSpreadTo, spreadRef,
     wheelPaging, wheelPagingRef, setWheelPagingTo, scanLanguages, setScanLanguagesTo } = useReaderPreferences({
       active, gallery: !!gallery, initialGallery: !!initialGallery, flash,
     });
@@ -530,8 +520,7 @@ export default function App({ tabs, tabKey, upgradeNotes, initialGallery }: { ta
         signal.throwIfAborted();
         const existing = revision ? undefined : await getRecent(id);
 
-        const historyAllowed = !password && data.byteLength <= MAX_RECENT_FILE_BYTES && (revision ? revision.historyAllowed :
-          await pdf.getMetadata().then(({ info }) => !(info as { EncryptFilterName?: string }).EncryptFilterName).catch(() => false));
+        const historyAllowed = !password && data.byteLength <= MAX_RECENT_FILE_BYTES && (revision ? revision.historyAllowed : await isUnencryptedPdf(pdf));
 
         const edits = edit && { original: edit.doc.edits?.original ?? (historyAllowed ? pdfBlob(await edit.doc.pdf.getData()) : undefined),
           changes: [...changesForCopy(edit.doc, edit.doc.pdf.annotationStorage.size > 0), edit.change] };
@@ -587,7 +576,7 @@ export default function App({ tabs, tabKey, upgradeNotes, initialGallery }: { ta
 
         (pdf.annotationStorage as { onResetModified: unknown }).onResetModified = () => {
           // Serializing a subset or printout also resets pdf.js's flag. Only a full save clears ours.
-          if (docRef.current === next && exporting.current !== pdf) documentState.clean();
+          if (docRef.current === next && !markupRef.current?.isExporting(pdf)) documentState.clean();
         };
 
         setDoc(next);
@@ -684,37 +673,7 @@ export default function App({ tabs, tabKey, upgradeNotes, initialGallery }: { ta
       setToast(`Opening ${host}…`);
 
       try {
-        let file: { name: string; data: Uint8Array } | null;
-
-        if (window.folioDesktop) {
-          // Closing the tab or opening something else stops the download in the desktop shell too,
-          // which otherwise keeps every other link waiting until it gives up.
-          const desktop = window.folioDesktop;
-          const request = crypto.randomUUID();
-          const stop = () => { void desktop.cancelFetchPdf(request).catch(() => {}); };
-
-          signal.addEventListener("abort", stop, { once: true });
-
-          try { file = await desktop.fetchPdf(url, request); }
-          finally { signal.removeEventListener("abort", stop); }
-        } else {
-          // The browser edition can only read links whose server allows cross-origin requests.
-          // A minute to answer, and a minute for any pause after that: not a limit on the whole download.
-          const slow = new AbortController();
-          const answering = window.setTimeout(() => slow.abort(), 60_000);
-
-          const res = await fetch(url, { signal: AbortSignal.any([signal, slow.signal]) }).catch(() => {
-            throw new Error(`Couldn't download from ${host}. The site may not allow it.`);
-          }).finally(() => window.clearTimeout(answering));
-
-          const data = await readPdfResponse(res, signal, undefined, 60_000);
-          const rawName = new URL(res.url || url).pathname.split("/").filter(Boolean).pop() || host;
-          let name = rawName;
-
-          try { name = decodeURIComponent(rawName); } catch {}
-
-          file = { name: /\.pdf$/i.test(name) ? name : name + ".pdf", data };
-        }
+        const file = await fetchPdfFromUrl(url, signal);
 
         if (signal.aborted) return;
         setToast(null);
@@ -953,38 +912,14 @@ export default function App({ tabs, tabKey, upgradeNotes, initialGallery }: { ta
       if (current && !current.isCollapsed) return;
 
       if (markupRef.current?.markAt(e.clientX, e.clientY)) return; // highlights take precedence
-      const pageEl = (e.target as HTMLElement).closest<HTMLElement>(".page");
-      const pageNumber = Number(pageEl?.dataset.pageNumber);
+      const hit = imageTargetAt((index) => viewerRef.current?.getPageView(index), e.target, e.clientX, e.clientY);
 
-      const view: { pdfPage?: { imageCoordinates?: ArrayLike<number> | null }; viewport?: { rotation: number } } | undefined =
-        pageNumber ? viewerRef.current?.getPageView(pageNumber - 1) : undefined;
-
-      const surface = pageEl?.querySelector(".canvasWrapper");
-
-      if (!view?.pdfPage || !view.viewport || !surface) return;
-      const box = surface.getBoundingClientRect();
-      const x = (e.clientX - box.left) / box.width;
-      const y = (e.clientY - box.top) / box.height;
-
-      const hits = imageRegions(view.pdfPage, view.viewport.rotation).filter((r) => {
-        const w = (r.right - r.left) * box.width;
-        const h = (r.bottom - r.top) * box.height;
-
-        // Skip tiny icons and full-page images (scanned pages), where a menu would just get in the way.
-        return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom && w >= 40 && h >= 40 && (r.right - r.left) * (r.bottom - r.top) < 0.85;
-      });
-
-      if (!hits.length) return;
-      const region = hits.reduce((a, b) => ((a.right - a.left) * (a.bottom - a.top) <= (b.right - b.left) * (b.bottom - b.top) ? a : b));
-
-      const link = document.elementsFromPoint(e.clientX, e.clientY)
-        .find((el): el is HTMLAnchorElement => el instanceof HTMLAnchorElement && /^https?:/i.test(el.href) && !!el.closest(".annotationLayer"));
-
+      if (!hit) return;
       e.preventDefault();
       e.stopPropagation();
       setHighlightMenu(null);
       const stage = container.parentElement!.getBoundingClientRect();
-      setImageMenu({ target: { pageNumber, region, rotation: view.viewport.rotation, href: link?.href ?? null }, x: e.clientX - stage.left, y: e.clientY - stage.top });
+      setImageMenu({ target: hit, x: e.clientX - stage.left, y: e.clientY - stage.top });
     };
 
     const onScroll = () => setImageMenu(null);
@@ -1087,33 +1022,13 @@ export default function App({ tabs, tabKey, upgradeNotes, initialGallery }: { ta
   }, []);
 
   const currentBytes = async (doc = docRef.current, pages = pageOrder) => {
-    if (!doc || exporting.current === doc.pdf) return null;
-    exporting.current = doc.pdf;
-    const signal = opening.current!.signal;
-    // Marks on pages that haven't been drawn yet aren't in pdf.js's annotation storage; add them for this copy only.
-    // (pdf.js saves only entries keyed with its editor prefix.)
-    const storage = doc.pdf.annotationStorage;
-    const keys: string[] = [];
+    if (!doc) return null;
 
-    try {
-      const unrendered = await markupRef.current!.unrenderedMarks(doc.pdf);
-
-      for (const data of unrendered) {
-        const key = `pdfjs_internal_editor_folio-unrendered-${keys.length}`;
-        storage.setValue(key, data);
-        keys.push(key);
-      }
-
-      const annotated = storage.size > 0;
-
-      if (pages?.length) return { bytes: await copyPdfPages(doc.pdf, pages, signal, doc.password), annotated };
-
-      return { bytes: annotated ? await doc.pdf.saveDocument() : await doc.pdf.getData(), annotated };
-    } finally {
-      for (const key of keys) storage.remove(key);
-
-      if (exporting.current === doc.pdf) exporting.current = null;
-    }
+    return markupRef.current!.exportPdfBytes(doc.pdf, {
+      pages: pages ?? undefined,
+      signal: opening.current!.signal,
+      password: doc.password,
+    });
   };
 
   const openPhoto = async (next: GalleryDocument, name: string) => {
@@ -1217,7 +1132,7 @@ export default function App({ tabs, tabKey, upgradeNotes, initialGallery }: { ta
   };
 
   const persistFile = async (blob: Blob, name: string, key: string, saveAs: boolean) => {
-    if (!window.folioDesktop) { saveBlob(blob, name);
+    if (!window.folioDesktop) { downloadBlob(blob, name);
 
  return true; }
 
@@ -1406,7 +1321,7 @@ export default function App({ tabs, tabKey, upgradeNotes, initialGallery }: { ta
           } catch (error) {
             if (signal.aborted) return;
             setToast(null); setLoading(false); tabs.failed(tabKey);
-            setError(`Couldn't open “${source.name}”. ${(error as Error).message.replace(IPC_PREFIX, "")}`);
+            setError(`Couldn't open “${source.name}”. ${formatIpcError(error, "")}`.trim());
           }
 
           break;
@@ -1501,7 +1416,7 @@ export default function App({ tabs, tabKey, upgradeNotes, initialGallery }: { ta
 
       if (!source) return;
 
-      if (source.password || await source.pdf.getPermissions() || (await source.pdf.getSignatures())?.length) throw new Error("These edits require an unsigned, unencrypted document.");
+      await assertEditablePdf(source.pdf, source.password);
       const copy = await currentBytes(source, pageOrder);
 
       if (copy && docRef.current === source) setWorkDialog({kind,bytes:copy.bytes,source});
@@ -1562,7 +1477,7 @@ export default function App({ tabs, tabKey, upgradeNotes, initialGallery }: { ta
     setFileBusy(true);
 
     try {
-      if(source.password || await source.pdf.getPermissions() || (await source.pdf.getSignatures())?.length) throw new Error("Text marking requires an unsigned, unencrypted PDF.");
+      await assertEditablePdf(source.pdf, source.password, "Text marking requires an unsigned, unencrypted PDF.");
       const copy=await currentBytes(source,pageOrder);
 
  if(!copy) throw new Error("Another export is in progress.");
@@ -1656,10 +1571,7 @@ export default function App({ tabs, tabKey, upgradeNotes, initialGallery }: { ta
     const onKey = (e: KeyboardEvent) => {
       if (tabs.active !== tabKey) return;
       const mod = e.ctrlKey || e.metaKey;
-      const target = e.target;
-
-      const typing = target instanceof Element && (target.closest("input, textarea, select, .freeTextEditor") ||
-        (target instanceof HTMLElement && target.isContentEditable));
+      const typing = isTypingTarget(e.target, true);
 
       if (e.altKey && !mod && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
         if (e.defaultPrevented) return;
@@ -1778,7 +1690,7 @@ return;
         setScaleValue("auto");
       } else if (mod && e.key === "\\") {
         e.preventDefault();
-        setSidebar((s) => !s);
+        setSidebarTo(!sidebar);
       } else if (typing || mod || e.altKey) {
         return;
       } else if (selection && tool === "select" && /^h$/i.test(e.key)) {
@@ -1823,7 +1735,7 @@ return;
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const dragging = useReaderDrop({ blocked: !!workDialog, signing, openFiles, openUrl: openUrlDialog, onError: setError });
+  const dragging = useReaderDrop({ blocked: overlayOpen, signing, openFiles, openUrl: openUrlDialog, onError: setError });
 
   const pasteImage = useCallback(async (file: File) => {
     if (!doc || docRef.current !== doc || pastePending.current) return;
@@ -1842,7 +1754,7 @@ return;
 
   useEffect(() => {
     const paste = (event: ClipboardEvent) => {
-      if (!active || !doc || (event.target as HTMLElement | null)?.closest?.("input, textarea, [contenteditable=true], .freeTextEditor")) return;
+      if (!active || !doc || isTypingTarget(event.target)) return;
       const item = Array.from(event.clipboardData?.items ?? []).find(item => item.kind === "file" && /^image\/(png|jpeg|webp)$/.test(item.type));
       const file = item?.getAsFile();
 
@@ -1895,7 +1807,7 @@ return;
           </button>
           {doc && (
             <>
-              <IconButton icon="sidebar" label={keys("Toggle sidebar (Ctrl+\\)")} active={sidebar} onClick={() => setSidebar(!sidebar)} />
+              <IconButton icon="sidebar" label={keys("Toggle sidebar (Ctrl+\\)")} active={sidebar} onClick={() => setSidebarTo(!sidebar)} />
               {focus && <div className="doc-title" title={doc.name}>
                 <span>{doc.name}</span>
                 {unsaved && <span className="dirty-dot" role="img" aria-label="Unsaved changes" title="Unsaved changes" />}
@@ -2060,7 +1972,7 @@ return;
           })()}
           {contentEditing && doc && <ContentEditor key={doc.pdf.loadingTask.docId} ref={contentRef} nextSelection={nextSelection} pdf={doc.pdf} viewer={viewerRef.current!} bus={busRef.current!}
             onDirty={documentState.setEditorDirty} snapshot={async () => {
-              if (doc.password || await doc.pdf.getPermissions() || (await doc.pdf.getSignatures())?.length) throw new Error("Editing requires an unsigned, unencrypted PDF.");
+              await assertEditablePdf(doc.pdf, doc.password, "Editing requires an unsigned, unencrypted PDF.");
               const copy = await currentBytes(doc, []);
 
               if (!copy || docRef.current !== doc) throw new Error("The document changed. Try again.");
@@ -2278,7 +2190,7 @@ if(ok)setWorkDialog(null);else throw new Error("Save cancelled. Your protected c
       </Suspense>}
       {printCopy && <PrintDialog pdf={printCopy.pdf} currentPage={printCopy.page} name={printCopy.name}
         onPrint={() => { printPdfBytes(printCopy.bytes); setPrintCopy(null); }} onClose={() => setPrintCopy(null)} />}
-      {dialog === "close" && <Modal title="Unsaved changes" onClose={() => { if (!fileBusy) answerClose(false); }}>
+      {dialog === "close" && <Modal title="Unsaved changes" dismissible={!fileBusy} onClose={() => answerClose(false)}>
         <div className="password-form">
           <p>{`Save a copy of “${doc?.photoName ?? doc?.name ?? ""}” with your changes before closing? The original file is not changed.`}</p>
           {(photoExportError?.message ?? error) && <p className="form-error" role="alert">{photoExportError?.message ?? error}</p>}

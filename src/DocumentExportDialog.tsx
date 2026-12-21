@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Modal, formatBytes } from "./Dialogs";
+import { Modal } from "./Dialogs";
+import { formatBytes } from "./format";
 import { SelectMenu } from "./SelectMenu";
 import { MAX_CANVAS_EXPORT_PADDING, prepareCanvasExport, type CanvasExportFormat, type CanvasExportSnapshot } from "./canvasDocument/canvasDocumentExport";
 import type { ExportFormat, ExportResult, ExportSnapshot } from "./documentExport";
@@ -76,7 +77,7 @@ export default function DocumentExportDialog({ snapshot, mode, onClose, onSave }
     finally { setSaving(false); }
   };
 
-  return <Modal title={compress ? "Compress a copy" : "Export a copy"} onClose={saving ? () => {} : onClose}>
+  return <Modal title={compress ? "Compress a copy" : "Export a copy"} dismissible={!saving} onClose={onClose}>
     <form className="document-export" ref={root} onSubmit={event => { event.preventDefault(); void (result ? save() : prepare()); }}>
       <p className="document-export-name">{snapshot.name}</p>
       {!isCanvasDocument && <p>Your original stays unchanged. {photo ? "Exports include the current photo edits." : "Image formats export the current page only, including saved marks."}</p>}

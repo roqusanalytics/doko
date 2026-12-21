@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { createCredentialStore } = require("../electron/ai-store.cjs");
 const { createOpenRouter } = require("../electron/openrouter.cjs");
 
 const key = "test-only-example-key";
@@ -30,7 +31,9 @@ function fixture(t) {
     return Response.json({ data: {} });
   } };
 
-  return { router: createOpenRouter({ safeStorage, net, file, writeAtomic: (name, bytes) => fs.writeFileSync(file(name), bytes) }),
+  const store = createCredentialStore({ dir: () => home, safeStorage });
+
+  return { router: createOpenRouter({ net, store }),
     calls, net, safeStorage, file };
 }
 

@@ -3,7 +3,7 @@
 // editors whenever the document is opened again.
 import { AnnotationEditorParamsType, AnnotationEditorType } from "pdfjs-dist";
 import type { EventBus, PDFViewer } from "./viewer";
-import type { PDFDocumentProxy } from "./pdf";
+import { copyPdfPages, type PDFDocumentProxy } from "./pdf";
 import { getNotes, saveNotes, type DocNotes, type StoredMark } from "./recent";
 
 export type Mark = StoredMark;
@@ -69,6 +69,7 @@ export interface MarkupState {
 
 export class MarkupController {
   #bus: EventBus;
+  #exporting: PDFDocumentProxy | null = null;
   #viewer: PDFViewer;
   #ui: UIManager | null = null;
   #viewParameters: UIManager["viewParameters"] | null = null;
@@ -90,7 +91,11 @@ export class MarkupController {
   #saveRevision = 0;
   #listener: (state: MarkupState) => void;
   /** True while Doko itself switches pdf.js modes for a one-click highlight. */
-  quickHighlighting = false;
+  #quickHighlighting = false;
+
+  get quickHighlighting(): boolean {
+    return this.#quickHighlighting;
+  }
 
   constructor(bus: EventBus, viewer: PDFViewer, listener: (state: MarkupState) => void,
     private onSaveError: (error: string | null) => void = () => {}) {
@@ -113,7 +118,7 @@ export class MarkupController {
       if (source === this.#ui) this.#viewer.annotationEditorMode = { mode };
     });
     document.addEventListener("selectionchange", () => {
-      if (!this.#docId || this.quickHighlighting || this.#ui?.getMode() !== AnnotationEditorType.HIGHLIGHT) return;
+      if (!this.#docId || this.#quickHighlighting || this.#ui?.getMode() !== AnnotationEditorType.HIGHLIGHT) return;
       const selection = document.getSelection();
 
       if (!selection) return;
@@ -221,7 +226,7 @@ export class MarkupController {
     this.#generation++;
     this.#persist = false;
     this.#ui = null;
-    this.quickHighlighting = false;
+    this.#quickHighlighting = false;
     this.#restoring.clear();
     this.#selectionText = "";
     const selection = document.getSelection();
@@ -249,7 +254,7 @@ export class MarkupController {
     }
 
     this.#generation++;
-    this.quickHighlighting = false;
+    this.#quickHighlighting = false;
     window.clearTimeout(this.#saveTimer);
     this.#restoring.clear();
     this.#pending.clear();
@@ -541,12 +546,52 @@ export class MarkupController {
     }
   }
 
+  isExporting(pdf: PDFDocumentProxy): boolean {
+    return this.#exporting === pdf;
+  }
+
+  /**
+   * Produces a serialized PDF snapshot including marks on pages pdf.js hasn't rendered yet.
+   * Returns null if an export for the same PDF is already in flight.
+   */
+  async exportPdfBytes(
+    pdf: PDFDocumentProxy,
+    opts: { pages?: number[]; signal: AbortSignal; password?: string },
+  ): Promise<{ bytes: Uint8Array; annotated: boolean } | null> {
+    if (this.#exporting === pdf) return null;
+    this.#exporting = pdf;
+    // Marks on pages that haven't been drawn yet aren't in pdf.js's annotation storage; add them for this copy only.
+    // (pdf.js saves only entries keyed with its editor prefix.)
+    const storage = pdf.annotationStorage;
+    const keys: string[] = [];
+
+    try {
+      const unrendered = await this.#unrenderedMarks(pdf);
+
+      for (const data of unrendered) {
+        const key = `pdfjs_internal_editor_folio-unrendered-${keys.length}`;
+        storage.setValue(key, data);
+        keys.push(key);
+      }
+
+      const annotated = storage.size > 0;
+
+      if (opts.pages?.length) return { bytes: await copyPdfPages(pdf, opts.pages, opts.signal, opts.password), annotated };
+
+      return { bytes: annotated ? await pdf.saveDocument() : await pdf.getData(), annotated };
+    } finally {
+      for (const key of keys) storage.remove(key);
+
+      if (this.#exporting === pdf) this.#exporting = null;
+    }
+  }
+
   /**
    * Saved marks on pages pdf.js hasn't drawn yet, serialized like their editors would be. pdf.js only recreates a
    * mark's editor (and adds it to its annotation storage) when the page renders, so saved copies and printouts
    * need these added to include every mark.
    */
-  async unrenderedMarks(pdf: PDFDocumentProxy): Promise<Record<string, unknown>[]> {
+  async #unrenderedMarks(pdf: PDFDocumentProxy): Promise<Record<string, unknown>[]> {
     const generation = this.#generation;
     const marks: Record<string, unknown>[] = [];
 
@@ -590,7 +635,7 @@ export class MarkupController {
     this.sync();
     const before = new Set(this.#liveEditors().map((e) => e.id));
     this.#selectionText = selection.toString().replace(/\s+/g, " ").trim();
-    this.quickHighlighting = true;
+    this.#quickHighlighting = true;
 
     try {
       this.#bus.dispatch("switchannotationeditorparams", { source: null, type: AnnotationEditorParamsType.HIGHLIGHT_COLOR, value: color });
@@ -624,7 +669,7 @@ export class MarkupController {
 
       return created.__folioMark ?? null;
     } finally {
-      if (generation === this.#generation) this.quickHighlighting = false;
+      if (generation === this.#generation) this.#quickHighlighting = false;
     }
   }
 

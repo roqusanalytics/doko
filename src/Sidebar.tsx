@@ -134,7 +134,6 @@ function PageOrganizer({ pdf, page, rotation, onSelect, order, onOrder, onSave, 
   onOrder: Props["onOrder"];
   onSave: Props["onSaveOrder"];
   onOpenCopy?: () => void;
-  onOrganize?: () => void;
 }) {
   const [selected, setSelected] = useState(page);
   const [saving, setSaving] = useState(false);

@@ -1,7 +1,7 @@
 import { flushAiHistory } from "./AiPanel";
 import { bookmarksInOrder, type RecordResult, type SavedCopy } from "./documentState";
 import type { MarkupController, MarkupState } from "./markup";
-import { pdfBlob, type PDFDocumentProxy } from "./pdf";
+import { isUnencryptedPdf, pdfBlob, type PDFDocumentProxy } from "./pdf";
 import { contentKey, copySavedPdfData, getAiHistory, MAX_RECENT_FILE_BYTES } from "./recent";
 import { saveVersion, type PdfChange } from "./versionHistory";
 
@@ -31,8 +31,7 @@ export function changesForCopy(doc: Pick<CopySource, "edits">, annotated: boolea
  * The returned step stores them, and the copy's version history, under the saved bytes.
  */
 export async function recordPdfSave(doc: CopySource, markup: MarkupController, gallery: boolean, pageOrder: number[] | undefined) {
-  const copyDataAllowed = !!window.folioDesktop && !doc.password && !gallery &&
-    await doc.pdf.getMetadata().then(({ info }) => !(info as { EncryptFilterName?: string }).EncryptFilterName).catch(() => false);
+  const copyDataAllowed = !!window.folioDesktop && !doc.password && !gallery && await isUnencryptedPdf(doc.pdf);
 
   let savedData: { notes: Pick<MarkupState, "note" | "bookmarkedPages">; generation: number; ai: Awaited<ReturnType<typeof getAiHistory>> } | undefined;
 

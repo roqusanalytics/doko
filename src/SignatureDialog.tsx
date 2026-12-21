@@ -5,15 +5,14 @@ import type { PageViewport } from "pdfjs-dist";
 import { Modal } from "./Dialogs";
 import { keys } from "./platform";
 import { Icon } from "./icons";
-import { cleanSignature, fitSignature, readSignature, type SignatureImage, type SignatureTarget } from "./signatures";
-import { writeSetting } from "./preferences";
+import { cleanSignature, fitSignature, placeSignatureAt, readSignature, saveSignature, type SignatureImage, type SignatureTarget } from "./signatures";
 
 export function SignatureDialog({ pdf, pageNumber, targets, onApprove, onClose }: {
   pdf: PDFDocumentProxy; pageNumber: number; targets: SignatureTarget[];
   onApprove: (signature: SignatureImage, rect: number[]) => Promise<void>; onClose: () => void;
 }) {
   const [signature, setSignature] = useState<SignatureImage | null>(readSignature);
-  const [saved, setSaved] = useState(() => !!readSignature());
+  const [saved, setSaved] = useState(() => !!signature);
   const [remember, setRemember] = useState(false);
   const [source, setSource] = useState<HTMLCanvasElement | null>(null);
   const [crop, setCrop] = useState<number[] | null>(null);
@@ -172,7 +171,7 @@ export function SignatureDialog({ pdf, pageNumber, targets, onApprove, onClose }
       await onApprove(signature, rect);
 
       if (remember) {
-        if (!writeSetting("folio:signature", JSON.stringify(signature))) {
+        if (!saveSignature(signature)) {
           setError("Signature added, but couldn't remember it on this device. Close to continue."); setBusy(false);
 
  return;
@@ -189,15 +188,10 @@ export function SignatureDialog({ pdf, pageNumber, targets, onApprove, onClose }
 
   const placeAt = (pointX: number, pointY: number, width = size) => {
     if (!signature || !preview) return;
-    const [left, bottom, right, top] = preview.viewport.viewBox;
-    width = Math.min(width, right - left, (top - bottom) * signature.width / signature.height);
-    const height = width * signature.height / signature.width;
-    const positionX = Math.max(left, Math.min(right - width, pointX - width / 2));
-    const positionY = Math.max(bottom, Math.min(top - height, pointY - height / 2));
-    setManualRect([positionX, positionY, positionX + width, positionY + height]);
+    setManualRect(placeSignatureAt(signature, pointX, pointY, width, preview.viewport.viewBox));
   };
 
-  return <Modal title={"Sign page " + pageNumber} onClose={() => { if (!busy) onClose(); }}>
+  return <Modal title={"Sign page " + pageNumber} dismissible={!busy} onClose={onClose}>
     <div className="signature-dialog">
       <div className="signature-intro">
         <p>Add your handwritten signature. Review the placement before adding it.</p>

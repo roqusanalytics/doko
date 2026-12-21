@@ -112,6 +112,25 @@ export async function thumbnailDataUrl(doc: PDFDocumentProxy) {
   return canvas.toDataURL("image/jpeg", 0.8);
 }
 
+export async function isUnencryptedPdf(pdf: PDFDocumentProxy): Promise<boolean> {
+  return pdf.getMetadata()
+    .then(({ info }) => {
+      // SAFETY: pdf.js metadata info is an untyped dictionary that carries EncryptFilterName when encrypted.
+      return !(info as { EncryptFilterName?: string }).EncryptFilterName;
+    })
+    .catch(() => false);
+}
+
+export async function assertEditablePdf(
+  pdf: PDFDocumentProxy,
+  password?: string,
+  message = "These edits require an unsigned, unencrypted document.",
+): Promise<void> {
+  if (password || await pdf.getPermissions() || (await pdf.getSignatures())?.length) {
+    throw new Error(message);
+  }
+}
+
 export interface OutlineItem {
   title: string;
   dest: string | unknown[] | null;

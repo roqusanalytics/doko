@@ -1,6 +1,6 @@
 import { PDFDocument } from "pdf-lib/es";
 import { loadPdf } from "./pdf";
-import { checkPdfSize } from "./pdfInput";
+import { checkPdfHeader, checkPdfSize, runPdfWorker } from "./pdfInput";
 
 /** Normalized coordinates in the displayed crop box, including the PDF page's rotation. */
 export interface RedactionArea { page: number; x: number; y: number; width: number; height: number }
@@ -9,14 +9,6 @@ export interface PdfSecurityDialogProps {
   bytes: Uint8Array; name: string;
   onApply: (bytes: Uint8Array, password?: string) => Promise<void>;
   onClose: () => void;
-}
-
-function input(bytes: Uint8Array) {
-  checkPdfSize(bytes.byteLength);
-
-  if (!bytes.length) throw new Error("This PDF is empty.");
-
-  if (!new TextDecoder().decode(bytes.subarray(0, 1024)).includes("%PDF-")) throw new Error("Choose a valid PDF.");
 }
 
 export function validatePdfPassword(password: string, confirmation = password) {
@@ -28,26 +20,18 @@ export function validatePdfPassword(password: string, confirmation = password) {
 }
 
 function securityWorker(bytes: Uint8Array, signal: AbortSignal, password?: string): Promise<Uint8Array | undefined> {
-  input(bytes); signal.throwIfAborted();
+  checkPdfHeader(bytes);
 
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./pdfSecurity.worker.ts", import.meta.url), { type: "module" });
-
-    const finish = (error?: unknown, output?: Uint8Array) => {
-      clearTimeout(timer); signal.removeEventListener("abort", abort); worker.terminate();
-
-      if (error) reject(error); else resolve(output);
-    };
-
-    const abort = () => finish(signal.reason);
-    const timer = setTimeout(() => finish(new Error("PDF processing timed out. Try a smaller PDF.")), 60_000);
-    worker.onmessage = ({ data }) => finish(data.error ? new Error(data.error) : undefined, data.bytes);
-    worker.onerror = () => finish(new Error("PDF processing failed. Try again."));
-    worker.onmessageerror = () => finish(new Error("Couldn't read the PDF worker response. Try again."));
-    signal.addEventListener("abort", abort, { once: true });
-
-    try { worker.postMessage({ bytes, password }); } catch (error) { finish(error); }
-  });
+  return runPdfWorker<{ bytes: Uint8Array; password?: string }, { bytes?: Uint8Array; error?: string }>(
+    () => new Worker(new URL("./pdfSecurity.worker.ts", import.meta.url), { type: "module" }),
+    { bytes, password },
+    signal,
+    {
+      timeout: "PDF processing timed out. Try a smaller PDF.",
+      failed: "PDF processing failed. Try again.",
+      messageError: "Couldn't read the PDF worker response. Try again.",
+    },
+  ).then(result => result.bytes);
 }
 
 export async function protectPdf(bytes: Uint8Array, password: string, signal: AbortSignal) {

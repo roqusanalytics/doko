@@ -6,9 +6,8 @@ import { copyText } from "./clipboard";
 import { getAiHistory, onStoredDataCleared, saveAiHistory, type StoredAiMessage } from "./recent";
 import { ProviderLogo } from "./ProviderLogo";
 import { ModelMenu, type ModelGroup } from "./ModelMenu";
-import { CLAUDE_CODE_URL, PROVIDERS, savedProvider, saveAiPreference, signInChatGPT, subscribeAiPreferences, USAGE_URL, type AiProvider } from "./ai";
+import { CLAUDE_CODE_URL, endedReply, PROVIDERS, savedKeyRevision, savedModel as readSavedModel, savedProvider, setAiModel, setAiProvider, signInChatGPT, storedAiMessages, subscribeAiPreferences, USAGE_URL, type AiProvider } from "./ai";
 import { Modal } from "./Dialogs";
-import { readSetting } from "./preferences";
 import { MAX_DRAWING_REPLY, splitDrawingReply, type PreparedDrawing } from "./canvasDocument/canvasDocumentAiReply";
 import { locateMarkdownEdits, markdownReplyDescription, MAX_MARKDOWN_REPLY, parseMarkdownReply, type MarkdownEdit } from "./markdownAiEdits";
 import { MarkdownEditPreview } from "./MarkdownEditPreview";
@@ -79,7 +78,7 @@ function rememberChat(id: string, persist: boolean, messages: Message[], generat
 export async function flushAiHistory(id: string) {
   const chat = conversations.get(id);
 
-  if (chat?.persist) await saveAiHistory(id, storedMessages(chat.messages), chat.generation);
+  if (chat?.persist) await saveAiHistory(id, storedAiMessages(chat.messages), chat.generation);
 }
 
 function CopyResponse({ text }: { text: string }) {
@@ -100,22 +99,6 @@ function CopyResponse({ text }: { text: string }) {
     </button>
   );
 }
-
-/**
- * The conversation once an answer has ended, however it ended. An answer with no words and no error is dropped, so it
- * never shows "Thinking" after nothing is running; `dropIncomplete` also drops a partial answer (Markdown edits and
- * drawings are only usable whole).
- */
-export function endedReply<T extends Pick<Message, "role" | "content" | "error" | "markdownReply">>(list: T[], dropIncomplete: boolean) {
-  const last = list.at(-1);
-
-  return last?.role === "assistant" && (dropIncomplete || (!last.content && !last.error && !last.markdownReply)) ? list.slice(0, -1) : list;
-}
-
-// Failed and empty answers aren't kept.
-const storedMessages = (messages: Message[]) =>
-  messages.flatMap(({ role, content, context, createdAt, drawingReply, markdownReply, markdownEditStatus, error }) =>
-    !error && (content || markdownReply) ? [{ role, content, context, createdAt, drawingReply, markdownReply, markdownEditStatus }] : []);
 
 function InsertAgain({ message, apply }: { message: Message; apply: ApplyDrawingReply }) {
   const pending = useRef<AbortController | null>(null);
@@ -153,21 +136,7 @@ function InsertAgain({ message, apply }: { message: Message; apply: ApplyDrawing
 }
 
 function NewConversationDialog({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {
-  return <div onMouseDownCapture={event => {
-    // The backdrop closes on mousedown; its default action must not blur the restored button.
-    if (event.target === event.currentTarget.querySelector(".modal-backdrop")) event.preventDefault();
-  }} onKeyDown={event => {
-    event.stopPropagation();
-
-    if (event.key === "Escape") { event.preventDefault(); onCancel(); }
-
-    if (event.key !== "Tab") return;
-    const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>("button");
-    const first = buttons[0], last = buttons[buttons.length - 1];
-
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-  }}>
+  return (
     <Modal title="Start a new conversation?" onClose={onCancel}>
       <div className="password-form">
         <p>The current conversation for this document will be deleted. This cannot be undone.</p>
@@ -177,7 +146,7 @@ function NewConversationDialog({ onCancel, onConfirm }: { onCancel: () => void; 
         </div>
       </div>
     </Modal>
-  </div>;
+  );
 }
 
 interface Props {
@@ -213,12 +182,11 @@ function ChatPanel({ documentContext, docId, persist, onClearContext, onGoToPage
   const streamReply = useRef({ raw: "", oversized: false });
   const [status, setStatus] = useState<AiStatus | null>(null);
   const provider = useSyncExternalStore(subscribeAiPreferences, savedProvider);
-  const keyRevision = useSyncExternalStore(subscribeAiPreferences, () => readSetting("folio:ai-key-revision"));
+  const keyRevision = useSyncExternalStore(subscribeAiPreferences, savedKeyRevision);
   const [models, setModels] = useState<{ id: string; name: string }[]>([]);
   const [routerModels, setRouterModels] = useState<OpenRouterModel[]>([]);
-  const routerSaved = useSyncExternalStore(subscribeAiPreferences, () => readSetting("folio:ai-model:openrouter") ?? "");
-  const modelKey = `folio:ai-model:${provider}`;
-  const savedModel = useSyncExternalStore(subscribeAiPreferences, () => readSetting(modelKey) ?? "");
+  const routerSaved = useSyncExternalStore(subscribeAiPreferences, () => readSavedModel("openrouter"));
+  const savedModel = useSyncExternalStore(subscribeAiPreferences, () => readSavedModel(provider));
   const model = provider === "chatgpt" && models.length && !models.some(m => m.id === savedModel) ? models[0].id : savedModel;
   const [messages, setMessages] = useState<Message[]>(() => conversations.get(docId)?.messages ?? []);
   const [input, setInput] = useState("");
@@ -268,7 +236,7 @@ function ChatPanel({ documentContext, docId, persist, onClearContext, onGoToPage
     // Save once an answer has finished (not on every streamed word).
     let cancelled = false;
 
-    if (persist && !busy) void saveAiHistory(docId, storedMessages(messages), generation).then(() => {
+    if (persist && !busy) void saveAiHistory(docId, storedAiMessages(messages), generation).then(() => {
       if (!cancelled) setStorageError(null);
     }).catch(() => {
       if (!cancelled) setStorageError("save");
@@ -484,7 +452,7 @@ function ChatPanel({ documentContext, docId, persist, onClearContext, onGoToPage
       rememberChat(docId, persist, kept, generation);
 
       // The cached conversation survives a failed save and is retried when the panel reopens.
-      if (persist) void saveAiHistory(docId, storedMessages(kept), generation).catch(() => {});
+      if (persist) void saveAiHistory(docId, storedAiMessages(kept), generation).catch(() => {});
     }
   }, [ai, readText, docId, persist, generation, cancelIncompleteReply]);
 
@@ -573,7 +541,7 @@ function ChatPanel({ documentContext, docId, persist, onClearContext, onGoToPage
       <header className="ai-head">
         <div className="ai-title"><Icon name="sparkle" size={16} /> Ask AI</div>
         {ai && <SelectMenu className="ai-provider" label="AI provider" value={provider} disabled={!!busy}
-          onChange={value => saveAiPreference("folio:ai-provider", value)}
+          onChange={value => setAiProvider(value as AiProvider)}
           options={(Object.entries(PROVIDERS) as [AiProvider, string][]).map(([value, label]) => ({ value, label, icon: <ProviderLogo provider={value} /> }))} />}
         <div className="ai-head-actions">
           <button ref={newConversationRef} className="pill-btn" title="New conversation" aria-label="New conversation" disabled={!loaded || !messages.length || !!busy} onClick={() => setConfirmNew(true)}>
@@ -730,7 +698,7 @@ function ChatPanel({ documentContext, docId, persist, onClearContext, onGoToPage
           />
           <div className="composer-actions">
             {ai && status && <ModelMenu groups={groups} provider={provider} model={model} label={modelName} disabled={!!busy} onSettings={onSettings} onOpen={loadRouterModels}
-              onChange={(next, id) => { saveAiPreference(`folio:ai-model:${next}`, id); saveAiPreference("folio:ai-provider", next); }} />}
+              onChange={(next, id) => { setAiModel(next, id); setAiProvider(next); }} />}
             {busy ? (
               <button type="button" className="send-btn" onClick={stop} title="Stop" aria-label="Stop">
                 <Icon name="stop" size={15} />

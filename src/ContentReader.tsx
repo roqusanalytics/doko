@@ -1,9 +1,5 @@
 import { nativeAppearanceTheme } from "./appearance";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
-import type { Element, Root } from "hast";
 import { AiPanel, flushAiHistory, stopAiForClose, type AiContext } from "./AiPanel";
 import { MAX_DOC_CHARS } from "./aiDocumentText";
 import { locateMarkdownEdits, STALE_MARKDOWN_EDIT, type MarkdownEdit } from "./markdownAiEdits";
@@ -17,8 +13,10 @@ import { Icon } from "./icons";
 import { keys } from "./platform";
 import { trackTitlebar } from "./titlebar";
 import { readSetting, writeSetting } from "./preferences";
-import { BROWSER_ACCEPT, CONTENT_ACCEPT, IPC_PREFIX, localSources, restoreText, xmlUtf8 } from "./content-source";
-import { normalizeMathDelimiters } from "./chatMath";
+import { BROWSER_ACCEPT, CONTENT_ACCEPT, downloadBlob, formatIpcError, localSources, restoreText, xmlUtf8 } from "./content-source";
+import { MarkdownPreview } from "./MarkdownPreview";
+import { csvMarkup, tableMarkup } from "./tableMarkup";
+import { useSaveShortcut, useSyncedTheme } from "./useReaderShell";
 import { SettingsDialog, UpdateSettings } from "./SettingsDialog";
 import { updateSummary } from "./updates";
 import { UpdateButton } from "./UpdateButton";
@@ -30,149 +28,10 @@ import { parseCsv, parseCsvPinned } from "./csv";
 import "katex/dist/katex.min.css";
 import "./content-reader.css";
 
-const MAX_BYTES = 100 * 1024 * 1024;
-const MAX_PIXELS = 80_000_000;
-
 // Errors thrown in the main process arrive with Electron's "Error invoking remote method" prefix; users see the plain message.
-function failure(error: unknown) { return error instanceof Error ? error.message.replace(IPC_PREFIX, "") : "Couldn't read this file. Try again."; }
-
-function relativeImage(src: string) { return !!src && !/^[a-z][a-z\d+.-]*:|^[\\/#]/i.test(src); }
-
-function webLink(href: string) { return /^https?:\/\//i.test(href) || href.startsWith("#"); }
+const failure = (error: unknown) => formatIpcError(error, "Couldn't read this file. Try again.");
 
 const delimiterLabel = (delimiter: string) => delimiter === "\t" ? "Tab" : delimiter === " " ? "Space" : delimiter;
-
-// DOM text nodes escape every cell, so a cell can never inject markup into the print view.
-// insertRow()/insertCell() are quadratic on large tables; append() is linear.
-function tableMarkup(rows: readonly (readonly string[])[]) {
-  const table = document.createElement("table");
-  const body = document.createElement("tbody");
-  table.append(body);
-
-  for (const row of rows) {
-    const line = document.createElement("tr");
-
-    for (const cell of row) {
-      const td = document.createElement("td");
-      td.textContent = cell;
-      line.append(td);
-    }
-
-    body.append(line);
-  }
-
-  return table.outerHTML;
-}
-
-const csvMarkup = (text: string, delimiter: string) => tableMarkup(parseCsv(text, delimiter).rows.map(row => row.cells.map(cell => cell.value)));
-
-function LocalImage({ id, src, alt }: { id?: string; src: string; alt: string }) {
-  const [url, setUrl] = useState("");
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    let stopped = false;
-    let objectUrl = "";
-    setUrl(""); setError("");
-
-    if (!relativeImage(src)) { setError("Remote and absolute image paths are blocked.");
-
- return; }
-
-    if (!id || !window.folioDesktop) { setError("Local images are available in the desktop edition.");
-
- return; }
-
-    void window.folioDesktop.content.asset(id, src).then(result => {
-      if (stopped) return;
-
-      if (result.data.byteLength > MAX_BYTES) throw new Error("Image is larger than 100 MiB.");
-      objectUrl = URL.createObjectURL(new Blob([new Uint8Array(result.data)], { type: result.mime }));
-      setUrl(objectUrl);
-    }).catch(error => { if (!stopped) setError(failure(error)); });
-
-    return () => { stopped = true;
-
- if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [id, src, attempt]);
-
-  return <span className="markdown-image">
-    {error ? <span role="status">{alt || "Image"}: {error} {relativeImage(src) && id && <button className="content-inline-button" onClick={() => setAttempt(attempt + 1)}>Retry</button>}</span>
-      : url ? <img src={url} alt={alt} onError={() => setError("Couldn't decode this image.")} onLoad={event => {
-        if (event.currentTarget.naturalWidth * event.currentTarget.naturalHeight > MAX_PIXELS) setError("Image exceeds 80 million pixels.");
-      }} /> : <span role="status">Loading image…</span>}
-  </span>;
-}
-
-function headingAnchors(ids: readonly string[]) {
-  return () => (tree: { type: string; children?: unknown[]; data?: { hProperties?: Record<string, unknown> } }) => {
-    let index = 0;
-
-    const visit = (node: typeof tree) => {
-      if (node.type === "heading") {
-        const id = ids[index++];
-
-        if (id) node.data = { ...node.data, hProperties: { ...node.data?.hProperties, id } };
-      }
-
-      node.children?.forEach(child => visit(child as typeof tree));
-    };
-
-    visit(tree);
-  };
-}
-
-const PREVIEW_BLOCK = /^(?:h[1-6]|p|li|pre|hr|blockquote|ul|ol)$/;
-
-function highlightMarkdownBlock(offset: number | undefined) {
-  return () => (tree: Root) => {
-    if (offset === undefined) return;
-    let target: Element | undefined;
-    let previous: Element | undefined;
-
-    const visit = (node: Root | Element) => {
-      const start = node.position?.start.offset;
-      const end = node.position?.end.offset;
-
-      if (node.type === "element" && PREVIEW_BLOCK.test(node.tagName) && start !== undefined) {
-        if (start <= offset && end !== undefined && end > offset) target = node;
-
-        if (!previous || start <= offset) previous = node;
-      }
-
-      node.children.forEach(child => { if (child.type === "element") visit(child); });
-    };
-
-    visit(tree);
-    const block = target ?? previous;
-
-    if (block) block.properties.className = [...(Array.isArray(block.properties.className) ? block.properties.className : []), "markdown-edit-highlight"];
-  };
-}
-
-function MarkdownPreview({ doc, text, headingIds, reveal }: { doc: MarkdownDocument; text: string; headingIds: readonly string[]; reveal?: number }) {
-  const anchors = useMemo(() => headingAnchors(headingIds), [headingIds]);
-
-  const components = useMemo(() => ({
-    a: ({ href, children }: { href?: string; children?: import("react").ReactNode }) => href && webLink(href)
-      ? <a href={href} target={href.startsWith("#") ? undefined : "_blank"} rel="noreferrer noopener">{children}</a> : <span>{children}</span>,
-    img: ({ src, alt }: { src?: string | Blob; alt?: string }) => <LocalImage id={doc.id} src={typeof src === "string" ? src : ""} alt={alt ?? ""} />,
-  }), [doc.id]);
-
-  let offset: number | undefined;
-
-  const normalized = normalizeMathDelimiters(text, reveal === undefined ? undefined : (source, rendered) => {
-    if (source <= reveal) offset = rendered;
-  });
-
-  return <section className="markdown-preview" aria-label="Markdown preview" tabIndex={0}>
-    {!text ? <p className={reveal === undefined ? "content-empty" : "content-empty markdown-edit-highlight"}>Your preview appears here.</p> : <ReactMarkdown skipHtml
-      remarkPlugins={[[remarkMath, { singleDollarTextMath: false }], anchors]}
-      rehypePlugins={[[rehypeKatex, { trust: false, strict: "ignore", maxExpand: 1000, maxSize: 20 }], highlightMarkdownBlock(offset)]}
-      urlTransform={url => url}
-      components={components}>{normalized}</ReactMarkdown>}
-  </section>;
-}
 
 export default function ContentReader({ tabs, tabKey, initial }: { tabs: DocumentTabs; tabKey: number; initial: MarkdownDocument | WorkbookDocument }) {
   useSyncExternalStore(tabs.subscribe, tabs.snapshot);
@@ -269,15 +128,7 @@ export default function ContentReader({ tabs, tabKey, initial }: { tabs: Documen
 
     if (tabs.active === tabKey) window.folioDesktop?.setTheme(nativeAppearanceTheme(theme));
   }, [theme, tabs.active, tabKey, tabs]);
-  useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === "folio:theme" && (event.newValue === "light" || event.newValue === "dark")) setTheme(event.newValue);
-    };
-
-    window.addEventListener("storage", onStorage);
-
-    return () => window.removeEventListener("storage", onStorage);
-  }, []);
+  useSyncedTheme(setTheme);
 
   const save = (copy = false, utf8 = false): Promise<boolean> => {
     editor.current?.flush();
@@ -294,9 +145,7 @@ export default function ContentReader({ tabs, tabKey, initial }: { tabs: Documen
       try {
         if (!markdown.id || !window.folioDesktop) {
           // A browser .txt, .csv or .svg keeps its original BOM and line endings (the editor text always uses "\n").
-          const url = URL.createObjectURL(new Blob([restoreText(markdown, current.text)], { type: markdown.format === "text" ? "text/plain;charset=utf-8" : markdown.format === "csv" ? "text/csv;charset=utf-8" : markdown.format === "svg" ? "image/svg+xml;charset=utf-8" : "text/markdown;charset=utf-8" }));
-          const link = document.createElement("a"); link.href = url; link.download = markdown.name; link.click();
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          downloadBlob(new Blob([restoreText(markdown, current.text)], { type: markdown.format === "text" ? "text/plain;charset=utf-8" : markdown.format === "csv" ? "text/csv;charset=utf-8" : markdown.format === "svg" ? "image/svg+xml;charset=utf-8" : "text/markdown;charset=utf-8" }), markdown.name);
         } else {
           const result = await window.folioDesktop.content.save(markdown.id, current.text, copy, utf8);
 
@@ -365,18 +214,10 @@ export default function ContentReader({ tabs, tabKey, initial }: { tabs: Documen
     return () => { closeAnswer.current?.(false); };
   }, [tabs, tabKey, chatId]);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (tabs.active !== tabKey || dialog) return;
-
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && state.current.doc.kind === "markdown") {
-        event.preventDefault(); void actions.current.save(event.shiftKey);
-      }
-    };
-
-    window.addEventListener("keydown", onKey);
-
-    return () => window.removeEventListener("keydown", onKey);
+  useSaveShortcut({
+    active: tabs.active === tabKey,
+    enabled: !dialog && state.current.doc.kind === "markdown",
+    onSave: (saveAs) => void actions.current.save(saveAs),
   });
 
   const openFiles = async (files: File[]) => {
@@ -428,8 +269,7 @@ export default function ContentReader({ tabs, tabKey, initial }: { tabs: Documen
 
         if (!result.ok) throw new Error(result.error || "Couldn't save this export. Try again.");
       } else {
-        const url = URL.createObjectURL(new Blob([output], { type: format === "html" ? "text/html" : format === "csv" ? "text/csv" : format === "svg" ? "image/svg+xml" : "text/plain" }));
-        const link = document.createElement("a"); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+        downloadBlob(new Blob([output], { type: format === "html" ? "text/html" : format === "csv" ? "text/csv" : format === "svg" ? "image/svg+xml" : "text/plain" }), name);
       }
 
       setDialog(null);
@@ -494,22 +334,6 @@ export default function ContentReader({ tabs, tabKey, initial }: { tabs: Documen
 
   useFileCommands(tabs.active === tabKey, html ? "html" : workbook ? "workbook" : "markdown", saving || !!dialog, fileCommand);
   const cancelDialog = () => dialog === "close" ? answerClose(false) : setDialog(null);
-  useEffect(() => {
-    if (!dialog) return;
-
-    const trapFocus = (event: KeyboardEvent) => {
-      if (event.key !== "Tab") return;
-      const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".modal button:not(:disabled)"));
-      const first = buttons[0], last = buttons[buttons.length - 1];
-
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    };
-
-    window.addEventListener("keydown", trapFocus);
-
-    return () => window.removeEventListener("keydown", trapFocus);
-  }, [dialog]);
 
   return <div className="app content-reader" onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => {
     if (!event.dataTransfer.files.length) return;
@@ -594,7 +418,7 @@ export default function ContentReader({ tabs, tabKey, initial }: { tabs: Documen
     {dialog === "updates" && <Modal title="Updates" onClose={cancelDialog}><div className="settings"><UpdateSettings /></div></Modal>}
     {printMarkup && <div className="markdown-print" dangerouslySetInnerHTML={{ __html: printMarkup }} />}
     {printSvgUrl && <div className="markdown-print"><img ref={printImage} src={printSvgUrl} alt={doc.name} /></div>}
-    {dialog === "export" && <Modal title={sheet ? "Export CSV" : svg ? "Export SVG" : plain ? "Export text" : "Export Markdown"} onClose={() => { if (!saving) setDialog(null); }}><div className="content-dialog"><p>{sheet ? "Save a UTF-8 copy of the current CSV with a byte order mark, so Excel reads accented letters, and the file\u2019s own line endings. Your file stays unchanged." : svg ? "Save a UTF-8 copy of the current SVG with the file\u2019s own line endings. Your file stays unchanged." : plain ? "Save a UTF-8 copy of the current text with the file\u2019s own line endings. Your file stays unchanged." : "Export the current text as a standalone HTML document or a plain text file. Your Markdown stays unchanged."}</p>
+    {dialog === "export" && <Modal title={sheet ? "Export CSV" : svg ? "Export SVG" : plain ? "Export text" : "Export Markdown"} dismissible={!saving} onClose={() => setDialog(null)}><div className="content-dialog"><p>{sheet ? "Save a UTF-8 copy of the current CSV with a byte order mark, so Excel reads accented letters, and the file\u2019s own line endings. Your file stays unchanged." : svg ? "Save a UTF-8 copy of the current SVG with the file\u2019s own line endings. Your file stays unchanged." : plain ? "Save a UTF-8 copy of the current text with the file\u2019s own line endings. Your file stays unchanged." : "Export the current text as a standalone HTML document or a plain text file. Your Markdown stays unchanged."}</p>
       {error && <p role="alert" className="form-error">{error}</p>}<div className="form-actions"><button className="btn ghost" disabled={saving} onClick={() => setDialog(null)}>Cancel</button><button className={plain || sheet || svg ? "btn primary" : "btn ghost"} disabled={saving} onClick={() => void exportMarkdown(sheet ? "csv" : svg ? "svg" : "txt")}>{sheet ? "Save CSV…" : svg ? "Save SVG…" : "Save text…"}</button>{!plain && !sheet && !svg && <button className="btn primary" disabled={saving} onClick={() => void exportMarkdown("html")}>Save HTML…</button>}</div></div></Modal>}
     {dialog === "properties" && <Modal title="Properties" onClose={() => setDialog(null)}><dl className="info-list"><div><dt>File</dt><dd>{doc.name}</dd></div><div><dt>Type</dt><dd>{sheet ? `CSV (${doc.encoding ?? "UTF-8"})` : svg ? `SVG (${doc.encoding ?? "UTF-8"})` : plain ? `Plain text (${doc.encoding ?? "UTF-8"})` : "Markdown (UTF-8)"}</dd></div><div><dt>Size</dt><dd>{new TextEncoder().encode(text).byteLength.toLocaleString()} bytes</dd></div>{csvTable ? <><div><dt>Rows</dt><dd>{csvTable.rows.length.toLocaleString()}</dd></div><div><dt>Columns</dt><dd>{csvTable.columns.toLocaleString()}</dd></div></>
       : svg ? null

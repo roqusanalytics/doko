@@ -1,3 +1,19 @@
+const EDITION_LABELS = {
+  installed: "Installed",
+  portable: "Portable - update manually",
+  appimage: "AppImage",
+  package: "Linux package (updates via apt)",
+} as const;
+
+export function editionLabel(mode: string | undefined, isDesktop: boolean): string {
+  if (mode && Object.hasOwn(EDITION_LABELS, mode)) {
+    // SAFETY: Object.hasOwn verified `mode` is a literal key of EDITION_LABELS.
+    return EDITION_LABELS[mode as keyof typeof EDITION_LABELS];
+  }
+
+  return isDesktop ? "Development" : "Web";
+}
+
 /** One line about the updater's state, shared by the start screen and Settings. */
 export function updateSummary(status: UpdateStatus): string {
   switch (status.state) {

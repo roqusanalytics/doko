@@ -10,6 +10,7 @@ const path = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const { systemPowerShell } = require("./windows-powershell.cjs");
 const { MAX_DOCUMENT_BYTES, MAX_HTML_BYTES, tooLarge, readRegular, stageWord, pdfName, cachedPdf, rememberPdf } = require("./document-files.cjs");
+const { withIsolatedSession } = require("./isolated-session.cjs");
 
 const WORD_FILE = /\.docx?$/i;
 const CONVERT_TIMEOUT_MS = 120_000;
@@ -138,39 +139,36 @@ async function printHtml(htmlFile) {
     } catch { return false; }
   };
 
-  const ses = session.fromPartition(`folio-convert-${crypto.randomUUID()}`); // in-memory only
-  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  ses.setPermissionCheckHandler(() => false);
-  ses.on("will-download", (event) => event.preventDefault());
-  // A document can point at web images or other files on disk; nothing outside its own folder is loaded.
-  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !(details.url.startsWith("data:") || (details.url.startsWith("file:") && inFolder(details.url))) }));
+  return withIsolatedSession(session, "folio-convert", async (ses) => {
+    // A document can point at web images or other files on disk; nothing outside its own folder is loaded.
+    ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !(details.url.startsWith("data:") || (details.url.startsWith("file:") && inFolder(details.url))) }));
 
-  const win = new BrowserWindow({
-    show: false,
-    webPreferences: { session: ses, javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
-  });
-
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  win.webContents.on("will-navigate", (event) => event.preventDefault());
-  const timer = setTimeout(() => win.destroy(), CONVERT_TIMEOUT_MS);
-
-  try {
-    await win.loadFile(htmlFile);
-
-    const data = await win.webContents.printToPDF({
-      pageSize: LETTER_COUNTRIES.has(app.getLocaleCountryCode()) ? "Letter" : "A4",
-      preferCSSPageSize: true, printBackground: true, generateDocumentOutline: true, generateTaggedPDF: true,
+    const win = new BrowserWindow({
+      show: false,
+      webPreferences: { session: ses, javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
     });
 
-    if (data.length > MAX_DOCUMENT_BYTES) throw tooLarge();
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    win.webContents.on("will-navigate", (event) => event.preventDefault());
+    const timer = setTimeout(() => win.destroy(), CONVERT_TIMEOUT_MS);
 
-    return data;
-  } finally {
-    clearTimeout(timer);
+    try {
+      await win.loadFile(htmlFile);
 
-    if (!win.isDestroyed()) win.destroy();
-    void ses.clearStorageData().catch(() => {});
-  }
+      const data = await win.webContents.printToPDF({
+        pageSize: LETTER_COUNTRIES.has(app.getLocaleCountryCode()) ? "Letter" : "A4",
+        preferCSSPageSize: true, printBackground: true, generateDocumentOutline: true, generateTaggedPDF: true,
+      });
+
+      if (data.length > MAX_DOCUMENT_BYTES) throw tooLarge();
+
+      return data;
+    } finally {
+      clearTimeout(timer);
+
+      if (!win.isDestroyed()) win.destroy();
+    }
+  });
 }
 
 async function builtIn(source, dir, title) {

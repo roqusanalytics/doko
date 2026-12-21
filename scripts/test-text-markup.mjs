@@ -5,13 +5,7 @@ import {PDFDocument, PDFName} from 'pdf-lib';
 const server=await createServer({server:{middlewareMode:true},appType:'custom',ssr:{noExternal:['pdf-lib']}});
 
 try {
- const {addTextMarkup}=await server.ssrLoadModule('/src/textMarkup.ts');
- const previousWindow = globalThis.window;
- globalThis.window = {};
- let textMarkupQuads;
-
- try { ({textMarkupQuads} = await server.ssrLoadModule('/src/Selection.tsx')); }
- finally { globalThis.window = previousWindow; }
+ const {addTextMarkup, textMarkupQuads}=await server.ssrLoadModule('/src/textMarkup.ts');
 
  const rect = (left, top, right, bottom) => ({left, top, right, bottom, width:right-left, height:bottom-top});
  const first = rect(110,220,130,240), second = rect(510,220,530,240);

@@ -1,10 +1,15 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { systemPowerShell } = require('./windows-powershell.cjs');
+const { readRegular, sameFile } = require('./document-files.cjs');
 const run = promisify(execFile);
 const unavailable = () => new Error("Couldn't preserve this file's access permissions. Use Save As to choose a new file.");
+const digest = data => crypto.createHash('sha256').update(data).digest('hex');
+const conflictError = message => Object.assign(new Error(message), { conflict: true });
+const isPermissionError = error => ['EACCES', 'EPERM', 'EROFS'].includes(error?.code);
 
 const WINDOWS_ACCESS = `
 $ErrorActionPreference = 'Stop'
@@ -120,4 +125,109 @@ async function createSaveTemp(root, source) {
   }
 }
 
-module.exports = { createSaveTemp, copySaveTemp };
+async function snapshotFile(file, {
+  maxBytes,
+  tooLargeMessage,
+  conflictMessage = 'The file changed on disk. Save a copy instead.',
+} = {}) {
+  const before = await fs.lstat(file, { bigint: true });
+
+  if (!before.isFile()) throw new Error('Choose a regular file, not a symbolic link.');
+
+  if (maxBytes !== undefined && before.size > maxBytes) {
+    throw new Error(tooLargeMessage || 'This file is too large to open.');
+  }
+
+  const data = await readRegular(file, maxBytes);
+  const stat = await fs.lstat(file, { bigint: true });
+
+  if (!sameFile(before, stat) || before.ctimeNs !== stat.ctimeNs) throw conflictError(conflictMessage);
+
+  return { data, stat, digest: digest(data) };
+}
+
+// Sync providers can update metadata without editing content; keep identity and byte checks.
+const sameContent = (a, b) => sameFile(a.stat, b.stat) && a.digest === b.digest;
+
+async function commitFile(file, data, {
+  expectedSource,
+  previousDirectory,
+  isNew = false,
+  maxBytes,
+  tooLargeMessage,
+  conflictMessage = 'The file changed on disk. Save a copy instead.',
+  readOnlyFileMessage = 'This file is read-only. Save a copy elsewhere.',
+  readOnlyFolderMessage = 'This folder is read-only. Choose another folder.',
+} = {}) {
+  const snapOpts = { maxBytes, tooLargeMessage, conflictMessage };
+  const submittedDigest = digest(data);
+  const root = path.dirname(file);
+  const directory = await fs.lstat(root, { bigint: true });
+
+  if (!directory.isDirectory() || !(directory.mode & 0o222n)) throw new Error(readOnlyFolderMessage);
+
+  if (!isNew && previousDirectory && !sameFile(directory, previousDirectory)) throw conflictError(conflictMessage);
+  let expected;
+
+  try {
+    expected = await snapshotFile(file, snapOpts);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+
+    if (!isNew) throw conflictError(conflictMessage);
+  }
+
+  if (!isNew && !sameContent(expected, expectedSource)) throw conflictError(conflictMessage);
+
+  if (expected && !(expected.stat.mode & 0o222n)) throw new Error(readOnlyFileMessage);
+  const pending = await createSaveTemp(root, expected && { file, stat: expected.stat });
+  const { temp } = pending;
+  let handle = pending.handle;
+
+  try {
+    await handle.writeFile(data);
+    await pending.verify();
+    await handle.sync();
+    await handle.close();
+    handle = null;
+
+    if (!sameFile(directory, await fs.lstat(root, { bigint: true }))) throw conflictError(conflictMessage);
+
+    if (expected) {
+      const current = await snapshotFile(file, snapOpts);
+
+      if (!sameContent(expected, current) || expected.stat.ctimeNs !== current.stat.ctimeNs) throw conflictError(conflictMessage);
+    } else {
+      try {
+        await fs.lstat(file);
+        throw conflictError(conflictMessage);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+
+    if (expected) {
+      await fs.rename(temp, file);
+    } else {
+      try {
+        await fs.link(temp, file);
+      } catch (error) {
+        if (!['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV'].includes(error.code)) throw error;
+        await copySaveTemp(temp, file);
+      }
+
+      await fs.unlink(temp);
+    }
+  } finally {
+    await handle?.close().catch(() => {});
+    await pending.cleanup().catch(() => {});
+  }
+
+  const source = await snapshotFile(file, snapOpts);
+
+  if (source.digest !== submittedDigest) throw conflictError(conflictMessage);
+
+  return { root, directory, source };
+}
+
+module.exports = { createSaveTemp, digest, isPermissionError, snapshotFile, commitFile };

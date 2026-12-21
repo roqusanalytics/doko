@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
 import { CaptureUpdateAction, Excalidraw, MainMenu } from "@excalidraw/excalidraw";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { AiPanel, flushAiHistory, stopAiForClose } from "../AiPanel";
@@ -14,7 +14,8 @@ import { IconButton } from "../IconButton";
 import { MoreMenu } from "../MoreMenu";
 import { UpdateButton } from "../UpdateButton";
 import { keys } from "../platform";
-import { localSources, pickReaderFiles } from "../content-source";
+import { isCanvasDocumentFile, localSources, pickReaderFiles } from "../content-source";
+import { useSaveShortcut, useSyncedTheme } from "../useReaderShell";
 import { normalizeColor } from "../appearance";
 import { CanvasToolGroup } from "./CanvasToolGroup";
 import { trackTitlebar } from "../titlebar";
@@ -100,31 +101,24 @@ export default function CanvasReader({ tabs, tabKey, initial }: {
   useLayoutEffect(() => {
     if (active && window.folioDesktop && header.current) return trackTitlebar(header.current);
   }, [active]);
-  useEffect(() => {
-    const syncTheme = (event: StorageEvent) => {
-      if (event.key === "folio:theme" && (event.newValue === "light" || event.newValue === "dark")) setTheme(event.newValue);
-    };
-
-    window.addEventListener("storage", syncTheme);
-
-    return () => window.removeEventListener("storage", syncTheme);
-  }, []);
+  useSyncedTheme(setTheme);
   const blocked = file.confirmClose || properties || !!exportSnapshot || openUrl || background !== null;
-  useEffect(() => {
-    if (!active || blocked || !window.folioDesktop) return;
+  useSaveShortcut({
+    active,
+    enabled: !blocked && !!window.folioDesktop,
+    onSave: (saveAs) => void file.save(saveAs),
+  });
 
-    const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== "s") return;
-      event.preventDefault();
-      event.stopPropagation();
+  const onDrop = (event: DragEvent) => {
+    const files = Array.from(event.dataTransfer.files).filter(isCanvasDocumentFile);
 
-      if (!event.repeat) void file.save(event.shiftKey);
-    };
+    if (!files.length) return;
+    // The editor also accepts drops. Open a Doko tab instead of replacing its current scene.
+    event.preventDefault();
+    event.stopPropagation();
+    void localSources(files).then(sources => tabs.open(sources));
+  };
 
-    window.addEventListener("keydown", onKey, true);
-
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [active, blocked, file.save]);
   const toggleSidebar = (tab: "library" | "search") => editor.current?.toggleSidebar({ name: "default", tab });
 
   const exportCanvas = () => {
@@ -169,7 +163,7 @@ export default function CanvasReader({ tabs, tabKey, initial }: {
     else if (command === "export") exportCanvas();
   });
 
-  return <div className="app canvas-document-reader" data-focus={focus || undefined} onDropCapture={file.onDrop}
+  return <div className="app canvas-document-reader" data-focus={focus || undefined} onDropCapture={onDrop}
     onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}>
     <header ref={header} className="topbar" inert={focus || blocked}>
       <div className="topbar-left">

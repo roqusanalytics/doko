@@ -1,11 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { saveAiPreference } from "./ai";
-import { readSetting } from "./preferences";
-
-const MODEL_KEY = "folio:ai-model:openrouter";
+import { bumpAiKeyRevision, savedModel, setAiModel } from "./ai";
 
 function ModelPicker({ ai }: { ai: FolioAi }) {
-  const [model, setModel] = useState(() => readSetting(MODEL_KEY) ?? "");
+  const [model, setModel] = useState(() => savedModel("openrouter"));
   const [editing, setEditing] = useState(!model);
   const [query, setQuery] = useState("");
   const [models, setModels] = useState<OpenRouterModel[]>([]);
@@ -27,7 +24,7 @@ function ModelPicker({ ai }: { ai: FolioAi }) {
   }, [ai, editing]);
 
   const select = (id: string) => {
-    saveAiPreference(MODEL_KEY, id);
+    setAiModel("openrouter", id);
     setModel(id); setEditing(false); setQuery("");
   };
 
@@ -80,7 +77,7 @@ export function OpenRouterSettings({ ai, configured, onConfigured }: { ai: Folio
       setEditing(false);
       setNotice(action === "check" ? "Connection verified." : "");
 
-      if (action !== "check") saveAiPreference("folio:ai-key-revision", crypto.randomUUID());
+      if (action !== "check") bumpAiKeyRevision();
     } catch { setError("Couldn't update the OpenRouter key. Try again."); }
     finally { setBusy(false); }
   };

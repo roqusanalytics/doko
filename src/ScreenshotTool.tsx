@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { copyImage } from "./clipboard";
+import { formatIpcError } from "./content-source";
 import type { ReaderContext } from "./documentTabs";
 import { Icon } from "./icons";
 import "./screenshot.css";
@@ -41,8 +42,7 @@ export function ScreenshotButton({ tabs }: { tabs: ReaderContext["tabs"] }) {
       } else button.current?.focus({ preventScroll: true });
     } catch (failure) {
       console.error("Screenshot capture failed", failure);
-      const message = failure && typeof failure === "object" && "message" in failure ? failure.message : null;
-      setError(typeof message === "string" && message ? message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "") : "Couldn't capture the screen. Try again.");
+      setError(formatIpcError(failure, "Couldn't capture the screen. Try again."));
     } finally { running.current = false; setBusy(false); }
   };
 

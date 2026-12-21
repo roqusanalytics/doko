@@ -3,7 +3,20 @@ import type { OpenSource } from "./documentTabs";
 export const CONTENT_ACCEPT = "application/pdf,.pdf,.doc,.docx,.xlsx,.md,.markdown,.txt,.csv,.svg,.html,.htm,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif,.excalidraw";
 
 /** Electron adds this to the message of an error thrown in the main process. */
-export const IPC_PREFIX = /^Error invoking remote method '[^']*': (?:Error: )?/;
+const IPC_PREFIX = /^Error invoking remote method '[^']*': (?:Error: )?/;
+
+export function formatIpcError(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message.replace(IPC_PREFIX, "") : fallback;
+}
+
+export function downloadBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
 
 /** Word, Excel and Excalidraw files open in the desktop app. */
 export const BROWSER_ACCEPT = CONTENT_ACCEPT.replace(",.doc,.docx,.xlsx", "").replace(",.excalidraw", "");
@@ -155,7 +168,7 @@ export async function localSources(files: File[]): Promise<OpenSource[]> {
       if (!file.type || /\.pdf$/i.test(file.name) || file.type === "application/pdf") return { kind: "blob", name: file.name, blob: file };
       throw new Error("This file type isn't supported. Choose a PDF, Markdown document, text file, CSV file, SVG file, HTML document, or image.");
     } catch (error) {
-      return { kind: "error", name: file.name, message: `Couldn't open “${file.name}”. ${(error as Error).message.replace(IPC_PREFIX, "")}` };
+      return { kind: "error", name: file.name, message: `Couldn't open “${file.name}”. ${formatIpcError(error, "")}`.trim() };
     }
   }));
 

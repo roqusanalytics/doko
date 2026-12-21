@@ -4,7 +4,7 @@ import { useAnchoredPopover } from "./anchored-popover";
 import { Icon } from "./icons";
 import { newCanvasAction, openDocumentTypes } from "./open-document-types";
 import { keys } from "./platform";
-import { formatBytes } from "./Dialogs";
+import { formatBytes } from "./format";
 import { updateSummary } from "./updates";
 
 function timeAgo(t: number) {

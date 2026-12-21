@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type DragEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ExcalidrawImperativeAPI, ExcalidrawProps } from "@excalidraw/excalidraw/types";
-import { IPC_PREFIX, isCanvasDocumentFile, localSources } from "../content-source";
+import { formatIpcError } from "../content-source";
 import type { ReaderContext } from "../documentTabs";
 import { getCanvasDocumentDraft, writeCanvasDocumentDraft } from "../recent";
-import { canvasDocumentAppState, loadCanvasDocument, serializeCanvasDocument } from "./canvasDocumentScene";
+import { loadCanvasDocument, sceneChangeKey, serializeCanvasDocument } from "./canvasDocumentScene";
 
 const AUTO_SAVE_DELAY = 750;
 const DRAFT_WRITE_ERROR = "Couldn't keep this draft on this device. Save the drawing to a file to keep your changes.";
@@ -142,7 +142,7 @@ export function useCanvasDocumentFile(tabs: ReaderContext["tabs"], tabKey: numbe
 
         return true;
       } catch (error) {
-        setError(error instanceof Error ? error.message.replace(IPC_PREFIX, "") : "Couldn't save this drawing.");
+        setError(formatIpcError(error, "Couldn't save this drawing."));
 
         return false;
       } finally { setSaving(false); }
@@ -167,8 +167,7 @@ export function useCanvasDocumentFile(tabs: ReaderContext["tabs"], tabKey: numbe
     if (state.isLoading || !editor.current || current.discarding) return;
 
     // Ignore theme, zoom and selection changes without serializing image data on every update.
-    const changeKey = JSON.stringify([canvasDocumentAppState(state), elements.filter(element => !element.isDeleted)
-      .map(element => [element.id, element.version, element.versionNonce])]);
+    const changeKey = sceneChangeKey(elements, state);
 
     if (current.changeKey === changeKey && current.files === files) return;
 
@@ -286,15 +285,5 @@ export function useCanvasDocumentFile(tabs: ReaderContext["tabs"], tabKey: numbe
     };
   }, [tabs, tabKey]);
 
-  const onDrop = (event: DragEvent) => {
-    const files = Array.from(event.dataTransfer.files).filter(isCanvasDocumentFile);
-
-    if (!files.length) return;
-    // The editor also accepts drops. Open a Doko tab instead of replacing its current scene.
-    event.preventDefault();
-    event.stopPropagation();
-    void localSources(files).then(sources => tabs.open(sources));
-  };
-
-  return { document, initialScene, error, saving, save, onChange, onDrop, confirmClose, answerClose };
+  return { document, initialScene, error, saving, save, onChange, confirmClose, answerClose };
 }

@@ -1,5 +1,5 @@
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFNull, PDFObjectCopier, PDFPage, PDFPageLeaf, PDFRef, PDFStream, PDFString, degrees, type PDFObject } from "pdf-lib";
-import { checkPageCount, checkPdfSize } from "./pdfInput";
+import { checkPageCount, checkPdfHeader, checkPdfSize } from "./pdfInput";
 
 export type PdfPageChange =
   | { type: "insert"; index: number; bytes: Uint8Array }
@@ -15,11 +15,7 @@ const dict = (pdf: PDFDocument, value: PDFObject | undefined) => { const resolve
  return resolved instanceof PDFDict ? resolved : undefined; };
 
 async function read(bytes: Uint8Array) {
-  checkPdfSize(bytes.byteLength);
-
-  if (!bytes.byteLength) throw new Error("The PDF is empty.");
-
-  if (!new TextDecoder().decode(bytes.subarray(0, 1024)).includes("%PDF-")) throw new Error("Choose a valid PDF file.");
+  checkPdfHeader(bytes, { empty: "The PDF is empty.", invalid: "Choose a valid PDF file." });
   let pdf: PDFDocument;
 
   try { pdf = await PDFDocument.load(bytes, { updateMetadata: false, throwOnInvalidObject: true }); pdf.getPageCount(); }

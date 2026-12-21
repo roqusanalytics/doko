@@ -7,8 +7,7 @@ import { createServer } from "vite";
 const server = await createServer({ root: path.resolve(import.meta.dirname, ".."), server: { middlewareMode: true }, appType: "custom" });
 
 try {
-  globalThis.window ??= globalThis; // AiPanel's imports touch window when they load.
-  const { endedReply } = await server.ssrLoadModule("/src/AiPanel.tsx");
+  const { endedReply } = await server.ssrLoadModule("/src/ai.ts");
   const question = { role: "user", content: "Which city?" };
   const empty = { role: "assistant", content: "" };
   const partial = { role: "assistant", content: "Kau" };

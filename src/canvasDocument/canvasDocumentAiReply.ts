@@ -222,8 +222,7 @@ export function readDrawingBlock(reply: string) {
   return { block, description, format };
 }
 
-export function parseDrawingReply(reply: string, existing: readonly { id: string; type: string }[], repeated = false) {
-  const { block, description } = readDrawingBlock(reply);
+export function parseDrawingBlock(block: string, existing: readonly { id: string; type: string }[], repeated = false) {
   let data: unknown;
 
   try { data = JSON.parse(block); } catch { return invalid("The drawing block contains invalid JSON."); }
@@ -234,7 +233,13 @@ export function parseDrawingReply(reply: string, existing: readonly { id: string
   const elements = data.map(readElement);
   validateDrawingReferences(elements, existing, repeated);
 
-  return { description, elements };
+  return elements;
+}
+
+export function parseDrawingReply(reply: string, existing: readonly { id: string; type: string }[], repeated = false) {
+  const { block, description } = readDrawingBlock(reply);
+
+  return { description, elements: parseDrawingBlock(block, existing, repeated) };
 }
 
 export function validateDrawingReferences(elements: readonly DrawingElement[], existing: readonly { id: string; type: string }[], repeated: boolean) {

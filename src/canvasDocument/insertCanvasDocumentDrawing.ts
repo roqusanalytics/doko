@@ -1,7 +1,7 @@
 import { CaptureUpdateAction, convertToExcalidrawElements, FONT_FAMILY, getCommonBounds } from "@excalidraw/excalidraw";
 import type { ExcalidrawElement, ExcalidrawLinearElement } from "@excalidraw/excalidraw/element/types";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
-import { copyMermaidElements, drawingLayout, parseDrawingReply, readDrawingBlock, readMermaidDrawing,
+import { copyMermaidElements, drawingLayout, parseDrawingBlock, readDrawingBlock, readMermaidDrawing,
   validateDrawingReferences, type DrawingElement, type PreparedDrawing } from "./canvasDocumentAiReply";
 
 type Skeleton = NonNullable<Parameters<typeof convertToExcalidrawElements>[0]>[number];
@@ -55,7 +55,7 @@ export async function prepareCanvasDocumentDrawing(reply: string, existing: read
   const { block, description, format } = readDrawingBlock(reply);
 
   const drawing: PreparedDrawing = format === "excalidraw"
-    ? { format, elements: parseDrawingReply(reply, existing, repeated).elements }
+    ? { format, elements: parseDrawingBlock(block, existing, repeated) }
     : { format, elements: await readMermaidDrawing(block, async (definition, limits) => {
       const { parseMermaidToExcalidraw } = await import("@excalidraw/mermaid-to-excalidraw");
       const config = { ...limits, securityLevel: "strict" as const };

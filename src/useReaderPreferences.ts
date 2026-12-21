@@ -35,7 +35,12 @@ export function useReaderPreferences({ active, gallery, initialGallery, flash }:
     return () => window.removeEventListener("storage", sync);
   }, []);
   useEffect(() => { if (active) window.folioDesktop?.setTheme(nativeAppearanceTheme(theme)); }, [active, theme]);
-  useEffect(() => { if (!gallery) writeSetting("folio:sidebar", sidebar ? "1" : "0"); }, [sidebar, gallery]);
+
+  const setSidebarTo = (next: boolean) => {
+    setSidebar(next);
+
+    if (!gallery) writeSetting("folio:sidebar", next ? "1" : "0");
+  };
 
   const setThemeTo = (next: "light" | "dark") => {
     document.documentElement.dataset.theme = next;
@@ -65,6 +70,6 @@ export function useReaderPreferences({ active, gallery, initialGallery, flash }:
     if (!writeSetting("folio:wheel-paging", next ? "1" : "0")) flash("Page scrolling changed, but couldn't save the preference.");
   };
 
-  return { theme, setThemeTo, night, setNightTo, sidebar, setSidebar, spread, setSpread, setSpreadTo, spreadRef,
+  return { theme, setThemeTo, night, setNightTo, sidebar, setSidebar, setSidebarTo, spread, setSpread, setSpreadTo, spreadRef,
     wheelPaging, wheelPagingRef, setWheelPagingTo, scanLanguages, setScanLanguagesTo };
 }

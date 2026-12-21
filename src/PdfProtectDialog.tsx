@@ -30,7 +30,7 @@ export default function PdfProtectDialog({ bytes, name, onApply, onClose }: PdfS
     finally { setBusy(false); setSaving(false); job.current = null; }
   };
 
-  return <Modal title="Protect a copy" onClose={saving ? () => {} : onClose}>
+  return <Modal title="Protect a copy" dismissible={!saving} onClose={onClose}>
     <form className="pdf-security" ref={root} onSubmit={event => { event.preventDefault(); void apply(); }}>
       <p className="pdf-security-name">{name}</p>
       <p>The copy requires this password to open. Your original stays unchanged. Processing stays on this device.</p>

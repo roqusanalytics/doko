@@ -1,10 +1,29 @@
-import { useEffect, useState } from "react";
-import { parseWebUrl } from "./Dialogs";
+import { useEffect, useRef, useState } from "react";
+import { parseWebUrl } from "./format";
 
-export function useReaderDrop({ blocked, signing, openFiles, openUrl, onError }: {
-  blocked: boolean; signing: boolean; openFiles(files: FileList): void; openUrl(url: string): void; onError(message: string): void;
+export function isTypingTarget(target: EventTarget | null, includeSelect = false): boolean {
+  if (!(target instanceof Element)) return false;
+
+  const selector = includeSelect
+    ? "input, textarea, select, [contenteditable=true], .freeTextEditor"
+    : "input, textarea, [contenteditable=true], .freeTextEditor";
+
+  if (target.closest(selector)) return true;
+
+  return target instanceof HTMLElement && target.isContentEditable;
+}
+
+export function useReaderDrop(opts: {
+  blocked: boolean;
+  signing: boolean;
+  openFiles(files: FileList): void;
+  openUrl(url: string): void;
+  onError(message: string): void;
 }) {
   const [dragging, setDragging] = useState(false);
+  const current = useRef(opts);
+  current.current = opts;
+
   useEffect(() => {
     let depth = 0;
     let internal = false; // dragging text or images from inside Doko isn't an "open" gesture
@@ -34,19 +53,29 @@ export function useReaderDrop({ blocked, signing, openFiles, openUrl, onError }:
     const leave = (e: DragEvent) => {
       if (!hasFiles(e)) return;
 
-      if (--depth <= 0) { depth = 0; setDragging(false); }
+      if (--depth <= 0) {
+        depth = 0;
+        setDragging(false);
+      }
     };
 
     const over = (e: DragEvent) => hasFiles(e) && e.preventDefault();
 
     const drop = (e: DragEvent) => {
-      if (blocked) { e.preventDefault();
+      const { blocked, openFiles, openUrl, onError } = current.current;
 
- return; }
+      if (blocked) {
+        e.preventDefault();
+        depth = 0;
+        setDragging(false);
+
+        return;
+      }
 
       if (!hasFiles(e)) return;
       e.preventDefault();
-      depth = 0; setDragging(false);
+      depth = 0;
+      setDragging(false);
       const files = e.dataTransfer?.files;
       const url = !files?.length && e.dataTransfer ? droppedUrl(e.dataTransfer) : null;
 
@@ -57,11 +86,14 @@ export function useReaderDrop({ blocked, signing, openFiles, openUrl, onError }:
 
     // Pasting a link (outside text fields) fills in Open from URL too.
     const paste = (e: ClipboardEvent) => {
-      if (blocked || signing || (e.target as HTMLElement | null)?.closest?.("input, textarea, [contenteditable=true], .freeTextEditor")) return;
+      const { blocked, signing, openUrl } = current.current;
+
+      if (blocked || signing || isTypingTarget(e.target)) return;
       const url = parseWebUrl(e.clipboardData?.getData("text/plain"));
 
       if (!url) return;
-      e.preventDefault(); openUrl(url);
+      e.preventDefault();
+      openUrl(url);
     };
 
     window.addEventListener("dragstart", start);
@@ -81,7 +113,7 @@ export function useReaderDrop({ blocked, signing, openFiles, openUrl, onError }:
       window.removeEventListener("dragover", over);
       window.removeEventListener("drop", drop);
     };
-  }, [openFiles, signing, blocked, openUrl, onError]);
+  }, []);
 
   return dragging;
 }

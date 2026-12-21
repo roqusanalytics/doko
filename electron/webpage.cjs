@@ -2,9 +2,9 @@
 // The page runs in its own throwaway session (no cookies or storage shared with Doko or other
 // captures), sandboxed, with no Node.js, no permissions, no pop-ups, and no downloads.
 const { app, BrowserWindow, session } = require("electron");
-const crypto = require("node:crypto");
 const { safePdfName } = require("./filenames.cjs");
 const { guardSession } = require("./network.cjs");
+const { withIsolatedSession } = require("./isolated-session.cjs");
 const { MAX_DOCUMENT_BYTES } = require("./document-files.cjs");
 
 const TOTAL_TIMEOUT_MS = 60_000;
@@ -82,90 +82,88 @@ const PREPARE_PAGE = `(async () => {
 async function captureWebpage(rawUrl, approvedLocal, signal) {
   if (signal?.aborted) return { cancelled: true };
   const url = new URL(rawUrl);
-  const ses = session.fromPartition(`folio-webpage-${crypto.randomUUID()}`); // in-memory only
-  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  ses.setPermissionCheckHandler(() => false);
-  ses.on("will-download", (event) => event.preventDefault());
-  const guard = await guardSession(ses, session.defaultSession, approvedLocal, app);
 
-  let win;
-  // Rejects when the capture is called off; the window is closed below, whatever it was in the middle of.
-  const cancelled = new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }));
-  cancelled.catch(() => {}); // only matters while it is being raced
+  return withIsolatedSession(session, "folio-webpage", async (ses) => {
+    const guard = await guardSession(ses, session.defaultSession, approvedLocal, app);
 
-  try {
-    if (signal?.aborted) return { cancelled: true };
-    win = new BrowserWindow({
-      show: false,
-      width: PAGE_WIDTH_PX,
-      height: PAGE_HEIGHT_PX,
-      useContentSize: true,
-      webPreferences: {
-        session: ses,
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        webSecurity: true,
-        disableDialogs: true,
-        spellcheck: false,
-        backgroundThrottling: false,
-      },
-    });
-    const contents = win.webContents;
-    contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
-    contents.setAudioMuted(true);
-    contents.setWindowOpenHandler(() => ({ action: "deny" }));
-    contents.on("will-navigate", (event, next) => { if (!/^https?:/i.test(next)) event.preventDefault(); });
+    let win;
+    // Rejects when the capture is called off; the window is closed below, whatever it was in the middle of.
+    const cancelled = new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }));
+    cancelled.catch(() => {}); // only matters while it is being raced
 
-    // Lay the page out with its screen styles, not its print stylesheet. (Emulation needs a loaded
-    // document first: setting it on a fresh window crashes Electron 45.)
     try {
-      await contents.loadURL("about:blank");
-      contents.debugger.attach("1.3");
-      await contents.debugger.sendCommand("Emulation.setEmulatedMedia", { media: "screen" });
-    } catch {
-      /* falls back to print styles */
-    }
+      if (signal?.aborted) return { cancelled: true };
+      win = new BrowserWindow({
+        show: false,
+        width: PAGE_WIDTH_PX,
+        height: PAGE_HEIGHT_PX,
+        useContentSize: true,
+        webPreferences: {
+          session: ses,
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          webSecurity: true,
+          disableDialogs: true,
+          spellcheck: false,
+          backgroundThrottling: false,
+        },
+      });
+      const contents = win.webContents;
+      contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+      contents.setAudioMuted(true);
+      contents.setWindowOpenHandler(() => ({ action: "deny" }));
+      contents.on("will-navigate", (event, next) => { if (!/^https?:/i.test(next)) event.preventDefault(); });
 
-    if (signal?.aborted) return { cancelled: true };
-
-    return await Promise.race([cancelled, withTimeout((async () => {
+      // Lay the page out with its screen styles, not its print stylesheet. (Emulation needs a loaded
+      // document first: setting it on a fresh window crashes Electron 45.)
       try {
-        await contents.loadURL(url.toString());
-      } catch (error) {
-        // Pages that keep redirecting or abort a subresource can reject even though they loaded.
-        if (!contents.getURL() || contents.getURL() === "about:blank") throw error;
+        await contents.loadURL("about:blank");
+        contents.debugger.attach("1.3");
+        await contents.debugger.sendCommand("Emulation.setEmulatedMedia", { media: "screen" });
+      } catch {
+        /* falls back to print styles */
       }
 
-      await contents.insertCSS(FIDELITY_CSS, { cssOrigin: "user" }).catch(() => {});
-      await delay(800);
-      await withTimeout(contents.executeJavaScript(PREPARE_PAGE, false), SCROLL_TIMEOUT_MS, "scroll").catch(() => {});
-      await delay(600);
+      if (signal?.aborted) return { cancelled: true };
 
-      const data = await contents.printToPDF({
-        printBackground: true,
-        pageSize: { width: PAGE_WIDTH_PX / CSS_PX_PER_INCH, height: PAGE_HEIGHT_PX / CSS_PX_PER_INCH },
-        margins: { marginType: "none" },
-        preferCSSPageSize: false,
-        generateDocumentOutline: true,
-        generateTaggedPDF: true,
-      });
+      return await Promise.race([cancelled, withTimeout((async () => {
+        try {
+          await contents.loadURL(url.toString());
+        } catch (error) {
+          // Pages that keep redirecting or abort a subresource can reject even though they loaded.
+          if (!contents.getURL() || contents.getURL() === "about:blank") throw error;
+        }
 
-      if (data.length > MAX_DOCUMENT_BYTES) return { error: "The converted webpage is larger than 300 MB." };
+        await contents.insertCSS(FIDELITY_CSS, { cssOrigin: "user" }).catch(() => {});
+        await delay(800);
+        await withTimeout(contents.executeJavaScript(PREPARE_PAGE, false), SCROLL_TIMEOUT_MS, "scroll").catch(() => {});
+        await delay(600);
 
-      return { name: safePdfName(contents.getTitle(), new URL(contents.getURL() || url.toString()).hostname), data };
-    })(), TOTAL_TIMEOUT_MS, "timeout")]);
-  } catch (error) {
-    if (signal?.aborted) return { cancelled: true };
+        const data = await contents.printToPDF({
+          printBackground: true,
+          pageSize: { width: PAGE_WIDTH_PX / CSS_PX_PER_INCH, height: PAGE_HEIGHT_PX / CSS_PX_PER_INCH },
+          margins: { marginType: "none" },
+          preferCSSPageSize: false,
+          generateDocumentOutline: true,
+          generateTaggedPDF: true,
+        });
 
-    if (error?.message === "timeout") return { error: "The webpage took too long to load." };
+        if (data.length > MAX_DOCUMENT_BYTES) return { error: "The converted webpage is larger than 300 MB." };
 
-    return { error: `Couldn't load that webpage${error?.code ? ` (${error.code})` : ""}.` };
-  } finally {
-    win?.destroy();
-    guard.close();
-    void ses.clearStorageData().catch(() => {});
-  }
+        return { name: safePdfName(contents.getTitle(), new URL(contents.getURL() || url.toString()).hostname), data };
+      })(), TOTAL_TIMEOUT_MS, "timeout")]);
+    } catch (error) {
+      if (signal?.aborted) return { cancelled: true };
+
+      if (error?.message === "timeout") return { error: "The webpage took too long to load." };
+
+      return { error: `Couldn't load that webpage${error?.code ? ` (${error.code})` : ""}.` };
+    } finally {
+      win?.destroy();
+      guard.close();
+    }
+  });
 }
 
 module.exports = { captureWebpage };
